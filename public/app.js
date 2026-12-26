@@ -32,9 +32,57 @@ const App = (() => {
   ];
   function startRemap() {
     isRemapping = true; remapStep = 0; newKeys = {};
+    remapPad = null; newPadMap = [];
     releaseKeys();
-    toast('Press key for ' + remapOrder[0].name, 'success');
+    toast('Press key or gamepad button for ' + remapOrder[0].name, 'success');
   }
+
+  // ── Gamepad ───────────────────────────────────────────────────
+  const gamepads = new GamepadInput();
+  let padBtns = 0;            // bitmask of gamepad buttons held right now
+  let remapPad = null;        // controller being remapped (null = keyboard, or not chosen yet)
+  let newPadMap = [];
+
+  function pollGamepads() {
+    if (!navigator.getGamepads) return;
+    const { mask, pressed } = gamepads.poll(navigator.getGamepads());
+    if (isRemapping) {
+      padBtns = 0;
+      if (document.hasFocus()) pressed.forEach(remapPadPress);
+      return;
+    }
+    // Two windows on one computer both see the pad; only the focused one may use it.
+    const next = document.hasFocus() ? mask : 0;
+    tappedBtns |= next & ~padBtns;
+    padBtns = next;
+  }
+
+  function remapPadPress({ id, index, token }) {
+    // The first press decides whether this remap is for the keyboard or for one controller.
+    if (!isRemapping || (remapStep > 0 && (!remapPad || remapPad.index !== index))) return;
+    if (newPadMap.some(tokens => tokens.includes(token))) { toast('Already used — press another button', 'error'); return; }
+    remapPad = { id, index };
+    assignPadStep([token]);
+  }
+
+  /** tokens = [] leaves the button unassigned, for controllers that don't have enough of them. */
+  function assignPadStep(tokens) {
+    newPadMap[remapOrder[remapStep].btn] = tokens;
+    remapStep++;
+    if (remapStep < remapOrder.length) { toast('Press gamepad button for ' + remapOrder[remapStep].name + ' (Esc = skip)', 'success'); return; }
+    isRemapping = false;
+    gamepads.setMapping(remapPad.id, newPadMap);
+    toast('Gamepad controls saved!', 'success');
+  }
+
+  window.addEventListener('gamepadconnected', (e) => {
+    logNet('log', 'Gamepad connected', { id: e.gamepad.id, mapping: e.gamepad.mapping || '(none)', buttons: e.gamepad.buttons.length, axes: e.gamepad.axes.length });
+    toast(gamepads.isKnown(e.gamepad) ? '🎮 Gamepad connected' : '🎮 Gamepad connected. Wrong buttons? Use REMAP in game', 'success');
+  });
+  window.addEventListener('gamepaddisconnected', (e) => {
+    if (isRemapping && remapPad && remapPad.index === e.gamepad.index) isRemapping = false;
+    toast('🎮 Gamepad disconnected', 'error');
+  });
 
   // ── State ─────────────────────────────────────────────────────
   let role     = null;   // 'host' | 'p2'
@@ -778,7 +826,7 @@ const App = (() => {
       send: (pkt) => {
         if (inputDc && inputDc.readyState === 'open') { try { inputDc.send(pkt); } catch (_) {} }
       },
-      readInput: () => { const b = heldBtns | tappedBtns; tappedBtns = 0; return b; },
+      readInput: () => { const b = heldBtns | padBtns | tappedBtns; tappedBtns = 0; return b; },
       runFrame,
     });
     logNet('log', 'Lockstep started', { epoch, bytes: state.length });
@@ -982,6 +1030,7 @@ const App = (() => {
 
   let lastStatsAt = 0;
   function gameTick() {
+    pollGamepads();
     if (!nes || !lockstep) return;
     const now = performance.now();
     try {
@@ -1003,7 +1052,7 @@ const App = (() => {
     document.getElementById('net-wait').classList.toggle('hidden', !on);
   }
 
-  function releaseKeys() { heldBtns = 0; tappedBtns = 0; }
+  function releaseKeys() { heldBtns = 0; padBtns = 0; tappedBtns = 0; }
 
   function setupKeys() {
     if (keysSetup) return;  // only register once
@@ -1015,6 +1064,7 @@ const App = (() => {
     document.addEventListener('keydown', e => {
       if (isRemapping) {
         e.preventDefault();
+        if (remapPad) { if (e.key === 'Escape' && !e.repeat) assignPadStep([]); return; }
         const step = remapOrder[remapStep];
         if (e.key.length === 1) {
           newKeys[e.key.toLowerCase()] = step.btn;
