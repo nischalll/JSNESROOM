@@ -154,7 +154,7 @@ const App = (() => {
   for (const type of ['pointerup', 'touchend', 'keydown']) window.addEventListener(type, unlockAudio, { passive: true });
 
   // ── State ─────────────────────────────────────────────────────
-  let role     = null;   // 'host' | 'p2'
+  let role     = null;   // 'solo' | 'host' | 'p2'
   let myPlayer = 1;
   let myKeys   = {};
   let roomCode = null;
@@ -168,7 +168,7 @@ const App = (() => {
   let keysSetup = false;  // prevent duplicate key listeners
   let heldBtns = 0;       // bitmask of buttons physically down right now
   let tappedBtns = 0;     // pressed since the last sample, so sub-frame taps aren't lost
-  let lockstep = null;    // current Lockstep session (null = not playing)
+  let lockstep = null;    // current Lockstep or SoloSession (null = not playing)
   let syncEpoch = 0;      // host: bumped on every snapshot
   let myHashes = new Map(), peerHashes = new Map(); // host: frame → RAM hash, for desync checks
 
@@ -455,7 +455,8 @@ const App = (() => {
         logDebug('Unknown DC frame type: ' + type);
       }
     } catch (e) {
-      logDebug('Bad DC frame: ' + e.message);
+      logNet('error', 'Failed to handle message from peer', e);
+      toast('Error: ' + e.message, 'error');
     }
   }
 
@@ -616,6 +617,25 @@ const App = (() => {
     }
   }
 
+  // ── 1 PLAYER ──────────────────────────────────────────────────
+  function showSolo() {
+    role = 'solo'; myPlayer = 1; myKeys = KEYS;
+    showScreen('solo');
+  }
+
+  function startSolo() {
+    try {
+      initAndPlay();
+    } catch (e) {
+      logNet('error', 'Could not start game', e);
+      setRomStatus('✖ Could not start: ' + e.message);
+      return;
+    }
+    lockstep = new SoloSession({ readInput, runFrame });
+  }
+
+  function showMulti() { showScreen('multi'); }
+
   // ── HOST ──────────────────────────────────────────────────────
   function startHost() {
     role = 'host'; myPlayer = 1; myKeys = KEYS;
@@ -716,16 +736,22 @@ const App = (() => {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = e => {
-      // Checked here because phone file pickers can't filter by ".nes"
-      if (_dec.decode(new Uint8Array(e.target.result, 0, Math.min(4, file.size))) !== 'NES\x1a') {
-        toast('Not a .nes ROM (unzip it first?)', 'error');
+      // Checked here because phone file pickers can't filter by ".nes", and so that a ROM
+      // the emulator can't run is reported now instead of after sending it to Player 2.
+      const problem = romProblem(e.target.result);
+      if (problem) {
+        logNet('error', 'ROM rejected', { file: file.name, problem });
+        setRomStatus('✖ ' + file.name + ': ' + problem);
+        toast(problem, 'error');
         ev.target.value = '';
         return;
       }
-      document.getElementById('rom-label-text').textContent = '✓ ' + file.name;
+      document.getElementById(role === 'solo' ? 'solo-rom-label' : 'rom-label-text').textContent = '✓ ' + file.name;
       romBuffer = e.target.result;
       nes = null;   // a newly picked ROM always starts a new game
-      if (p2Joined) {
+      if (role === 'solo') {
+        startSolo();
+      } else if (p2Joined) {
         // P2 is already waiting — send ROM right away
         setHostStatus('Sending ROM to Player 2...');
         sendROM();
@@ -734,6 +760,24 @@ const App = (() => {
       }
     };
     reader.readAsArrayBuffer(file);
+  }
+
+  /** Returns why this ROM can't be played, or null if it loads fine. */
+  function romProblem(buffer) {
+    const bytes = new Uint8Array(buffer);
+    if (_dec.decode(bytes.subarray(0, 4)) !== 'NES\x1a') return 'Not a .nes ROM (unzip it first?)';
+    try {
+      new jsnes.NES({}).loadROM(bytes);
+      return null;
+    } catch (e) {
+      const mapper = /Unsupported mapper: (\d+)/.exec(e.message);
+      return mapper ? `This cartridge type (mapper ${mapper[1]}) is not supported yet` : 'Could not load ROM: ' + e.message;
+    }
+  }
+
+  function setRomStatus(msg) {
+    if (role === 'solo') document.getElementById('solo-status').textContent = msg;
+    else setHostStatus(msg);
   }
 
   function setHostStatus(msg) {
@@ -856,6 +900,12 @@ const App = (() => {
         }
         break;
 
+      case 'game_error':
+        toast('Other player could not start the game: ' + msg.error, 'error');
+        if (role === 'p2') setJoinProgress(1, '✖ Host could not start the game. Waiting for another ROM...');
+        if (role === 'host') setHostStatus('✖ Player 2 could not start the game: ' + msg.error);
+        break;
+
       case 'rom_ready':
         // P2 confirmed ROM is assembled — start both players now
         if (role === 'host') {
@@ -902,15 +952,22 @@ const App = (() => {
       send: (pkt) => {
         if (inputDc && inputDc.readyState === 'open') { try { inputDc.send(pkt); } catch (_) {} }
       },
-      readInput: () => { const b = heldBtns | padBtns | touchBtns | tappedBtns; tappedBtns = 0; return b; },
+      readInput,
       runFrame,
     });
     logNet('log', 'Lockstep started', { epoch, bytes: state.length });
   }
 
+  /** Everything held right now, plus anything tapped since the last call. */
+  function readInput() {
+    const b = heldBtns | padBtns | touchBtns | tappedBtns;
+    tappedBtns = 0;
+    return b;
+  }
+
   const HASH_EVERY = 60;
   function runFrame(frame, p1, p2) {
-    if (frame % HASH_EVERY === 0) reportHash(frame);
+    if (role !== 'solo' && frame % HASH_EVERY === 0) reportHash(frame);
     for (let b = 0; b < 8; b++) {
       if (p1 >> b & 1) nes.buttonDown(1, b); else nes.buttonUp(1, b);
       if (p2 >> b & 1) nes.buttonDown(2, b); else nes.buttonUp(2, b);
@@ -959,7 +1016,9 @@ const App = (() => {
   }
 
   // ── ROM transfer ──────────────────────────────────────────────
+  let romSendId = 0;
   function sendROM() {
+    const sendId = ++romSendId;   // picking another ROM mid-transfer cancels this one
     const bytes = new Uint8Array(romBuffer);
     const total = Math.ceil(bytes.length / CHUNK_SIZE);
     send({ t: 'rom_meta', total, size: bytes.length });
@@ -969,6 +1028,7 @@ const App = (() => {
 
     let i = 0;
     function next() {
+      if (sendId !== romSendId || !dc || dc.readyState !== 'open') return;
       if (i >= total) {
         send({ t: 'rom_done' });
         setHostProgress(1, '✓ ROM sent! Waiting for Player 2 to load...');
@@ -993,8 +1053,7 @@ const App = (() => {
     }
     romBuffer = bytes.buffer;
     nes = null;
-    setJoinProgress(1, '✓ ROM received! Ready to play.');
-    toast('ROM received!', 'success');
+    setJoinProgress(1, '✓ ROM received! Starting game...');
     // Tell host we're ready
     send({ t: 'rom_ready' });
   }
@@ -1005,15 +1064,22 @@ const App = (() => {
     if (!nes) {
       initCanvas();
       if (!audioCtx) initAudio();
-      initNES();
+      try {
+        initNES();
+      } catch (e) {
+        nes = null;
+        send({ t: 'game_error', error: e.message });   // don't leave the other player waiting
+        throw e;
+      }
     }
     startLoop();   // idles until a snapshot starts the lockstep session
+    document.body.classList.toggle('solo', role === 'solo');
     showScreen('game');
 
-    const msg = role === 'host' 
+    const msg = role === 'solo' ? 'Game started!' : role === 'host' 
       ? (resumed ? 'Game resumed! You are P1.' : 'Game started! You are P1.')
       : 'Game started! You are P2.';
-    toast(msg, 'success');
+    toast(nes.mmap.hint || msg, 'success');
   }
 
   function initCanvas() {
@@ -1066,7 +1132,7 @@ const App = (() => {
     if (!buf32) buf32 = new Uint32Array(imageData.data.buffer);
     for (let i = 0; i < 256 * 240; i++) {
       const c = frameBuffer[i];
-      buf32[i] = 0xff000000 | ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+      buf32[i] = 0xff000000 | c;   // jsnes pixels are already in canvas (little-endian RGBA) order
     }
     ctx2d.putImageData(imageData, 0, 0);
   }
@@ -1075,7 +1141,7 @@ const App = (() => {
   // Worker timers keep running, so they drive the game while this tab is hidden.
   let hiddenTicker = null;
   function updateHiddenTicker() {
-    const wanted = rafId !== null && document.hidden;
+    const wanted = rafId !== null && document.hidden && role !== 'solo';   // a solo game just pauses
     if (wanted && !hiddenTicker) {
       const url = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 8)'], { type: 'text/javascript' }));
       hiddenTicker = new Worker(url);
@@ -1118,7 +1184,7 @@ const App = (() => {
       return;
     }
     showWaiting(lockstep.stalledFor(now) > 500);
-    if (now - lastStatsAt > 1000) {
+    if (role !== 'solo' && now - lastStatsAt > 1000) {
       lastStatsAt = now;
       logDebug(`frame ${lockstep.frame} | delay ${lockstep.delay}f | rtt ${lockstep.rtt === null ? '?' : lockstep.rtt.toFixed(0)}ms | ahead ${lockstep.ahead.toFixed(1)} | stalls ${lockstep.stalls}`);
     }
@@ -1184,8 +1250,7 @@ const App = (() => {
     document.getElementById('join-progress').classList.remove('hidden');
     document.getElementById('join-progress-fill').style.width = (pct * 100).toFixed(0) + '%';
     document.getElementById('join-progress-label').textContent = label;
-    document.getElementById('join-status').textContent = label;
-    document.getElementById('join-status').classList.remove('hidden');
+    document.getElementById('join-status').classList.add('hidden');   // the progress label says it already
   }
 
   // ── Cleanup ───────────────────────────────────────────────────
@@ -1207,6 +1272,9 @@ const App = (() => {
     document.getElementById('host-progress').classList.add('hidden');
     document.getElementById('rom-label-text').textContent = '📁 SELECT ROM FILE (.nes)';
     document.getElementById('rom-input').value = '';
+    document.getElementById('solo-rom-label').textContent = '📁 SELECT ROM FILE (.nes)';
+    document.getElementById('solo-rom-input').value = '';
+    document.getElementById('solo-status').textContent = 'Pick a ROM to start playing.';
     document.getElementById('join-status').classList.add('hidden');
     document.getElementById('join-progress').classList.add('hidden');
     document.getElementById('join-input').value = '';
@@ -1218,6 +1286,6 @@ const App = (() => {
     signalingUrl: getSignalUrl() || '(not set for this host — set NES_SIGNAL_URL or meta nes-signal-url)',
   });
 
-  return { startHost, showJoin, joinGame, copyRoomCode, onRomSelected, showWelcome, startRemap, toggleFullscreen, quitGame, disconnect: showWelcome };
+  return { showSolo, showMulti, startHost, showJoin, joinGame, copyRoomCode, onRomSelected, showWelcome, startRemap, toggleFullscreen, quitGame, disconnect: showWelcome };
 
 })();

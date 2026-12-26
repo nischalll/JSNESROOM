@@ -194,6 +194,29 @@
     }
   }
 
+  /** Same interface as Lockstep for a game with no peer: just runs frames at 60 fps. */
+  class SoloSession {
+    constructor({ readInput, runFrame }) {
+      this.readInput = readInput;
+      this.runFrame = runFrame;
+      this.frame = 0;
+      this.lastTick = null;
+      this.backlog = 0;
+    }
+    stalledFor() { return 0; }
+    receive() {}
+    tick(now) {
+      if (this.lastTick === null) this.lastTick = now;
+      this.backlog = Math.min(MAX_BACKLOG_MS, this.backlog + now - this.lastTick);
+      this.lastTick = now;
+      while (this.backlog >= FRAME_MS) {
+        this.backlog -= FRAME_MS;
+        this.runFrame(this.frame++, this.readInput(), 0);
+      }
+    }
+  }
+
   root.Lockstep = Lockstep;
+  root.SoloSession = SoloSession;
   if (typeof module === 'object' && module.exports) module.exports = Lockstep;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

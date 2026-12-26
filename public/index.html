@@ -8,8 +8,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="NES Room">
-  <title>NES Room — 2-Player Online</title>
-  <meta name="description" content="Play NES games online with a friend. Load a ROM, share your room code, play together instantly.">
+  <title>NES Room — 1 or 2 Player Online</title>
+  <meta name="description" content="Play NES games alone or online with a friend. Load a ROM, share your room code, play together instantly.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Inter:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
@@ -30,12 +30,40 @@
     <div class="welcome-content">
       <div class="logo-icon">🎮</div>
       <h1 class="logo-title">NES ROOM</h1>
-      <p class="logo-sub">2-Player Online Emulator</p>
+      <p class="logo-sub">1 or 2 Player NES Emulator</p>
+      <div class="btn-group">
+        <button id="btn-solo" class="btn btn-p1" onclick="App.showSolo()">1 PLAYER</button>
+        <button id="btn-multi" class="btn btn-p2" onclick="App.showMulti()">2 PLAYERS</button>
+      </div>
+      <p class="hint">Play alone, or online with a friend.</p>
+    </div>
+  </div>
+
+  <!-- ===== 1 PLAYER SCREEN ===== -->
+  <div id="screen-solo" class="screen">
+    <div class="panel">
+      <h2 class="screen-title">1 PLAYER</h2>
+      <div id="solo-status" class="status-msg">Pick a ROM to start playing.</div>
+      <div class="rom-section">
+        <label class="file-label" for="solo-rom-input">
+          <span id="solo-rom-label">📁 SELECT ROM FILE (.nes)</span>
+          <input type="file" id="solo-rom-input" onchange="App.onRomSelected(event)">
+        </label>
+      </div>
+      <button class="btn btn-danger btn-small mt20" onclick="App.showWelcome()">← BACK</button>
+    </div>
+  </div>
+
+  <!-- ===== 2 PLAYERS SCREEN ===== -->
+  <div id="screen-multi" class="screen">
+    <div class="panel">
+      <h2 class="screen-title">2 PLAYERS</h2>
+      <p class="hint">One of you hosts and shares the room code. The other joins with it.</p>
       <div class="btn-group">
         <button id="btn-host" class="btn btn-p1" onclick="App.startHost()">HOST GAME</button>
         <button id="btn-join" class="btn btn-p2" onclick="App.showJoin()">JOIN GAME</button>
       </div>
-      <p class="hint">Browser-to-browser P2P. Room codes use your Socket.IO server for signaling only.</p>
+      <button class="btn btn-danger btn-small mt20" onclick="App.showWelcome()">← BACK</button>
     </div>
   </div>
 
@@ -97,10 +125,10 @@
   <div id="screen-game" class="screen">
     <div class="game-header">
       <div class="player-badge p1-badge">
-        <span class="dot p1-dot"></span> P1 HOST
+        <span class="dot p1-dot"></span> P1<span class="multi-only">HOST</span>
       </div>
       <div id="game-title" class="game-name">NES ROOM</div>
-      <div class="player-badge p2-badge">
+      <div class="player-badge p2-badge multi-only">
         P2 GUEST <span class="dot p2-dot"></span>
       </div>
     </div>
@@ -150,6 +178,7 @@
 
   <!-- app.js defaults: https://jsnesroom.vercel.app → signaling https://jsnesroom.onrender.com ; localhost → :9000 -->
   <!-- Override: <script>window.NES_SIGNAL_URL='https://…';</script> before app.js -->
+  <script src="mappers.js"></script>
   <script src="lockstep.js"></script>
   <script src="gamepad.js"></script>
   <script src="touch.js"></script>
