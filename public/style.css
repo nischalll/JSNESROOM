@@ -499,3 +499,18 @@ kbd {
   .controls-guide { font-size: 10px; gap: 10px; padding: 10px; }
   .ctrl-title { font-size: 6px; }
 }
+
+/* ===== NETWORK STALL NOTICE ===== */
+.net-wait {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0,0,0,0.6);
+  color: #fff;
+  font-family: 'Press Start 2P', monospace;
+  font-size: 9px;
+  text-align: center;
+}

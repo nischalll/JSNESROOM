@@ -32,6 +32,7 @@ const App = (() => {
   ];
   function startRemap() {
     isRemapping = true; remapStep = 0; newKeys = {};
+    releaseKeys();
     toast('Press key for ' + remapOrder[0].name, 'success');
   }
 
@@ -42,16 +43,17 @@ const App = (() => {
   let roomCode = null;
   let socket   = null;   // Socket.IO — signaling only
   let pc       = null;   // RTCPeerConnection
-  let dc       = null;   // RTCDataChannel (game + ROM)
+  let dc       = null;   // RTCDataChannel, reliable (ROM, snapshots, control)
+  let inputDc  = null;   // RTCDataChannel, unreliable + unordered (per-frame inputs)
   let localIceBuffer = []; // host/gather: ICE candidates bundled into offer/answer
   let nes      = null;
   let rafId    = null;
-  let frameCount = 0;
   let keysSetup = false;  // prevent duplicate key listeners
-  let localBtnState = [0,0,0,0,0,0,0,0];
-  let remoteBtnState = [0,0,0,0,0,0,0,0];
-  let btnSyncInterval = null;
-  let syncInterval = null;  // periodic compressed state sync (host only)
+  let heldBtns = 0;       // bitmask of buttons physically down right now
+  let tappedBtns = 0;     // pressed since the last sample, so sub-frame taps aren't lost
+  let lockstep = null;    // current Lockstep session (null = not playing)
+  let syncEpoch = 0;      // host: bumped on every snapshot
+  let myHashes = new Map(), peerHashes = new Map(); // host: frame → RAM hash, for desync checks
 
   // ── Debug Logging ─────────────────────────────────────────────
   let debugEnabled = false;
@@ -188,9 +190,9 @@ const App = (() => {
   }
 
   // DataChannel binary framing (no base64): [type u8][payloadLen u32 LE][payload…]
-  const DC_JSON = 0;       // payload = UTF-8 JSON (rom_meta, rom_done, game_start, rom_ready, btns, …)
+  const DC_JSON = 0;       // payload = UTF-8 JSON (rom_meta, rom_done, game_start, rom_ready, hash, …)
   const DC_ROM_CHUNK = 1;  // payload = [chunkIndex u32 LE][raw bytes…]
-  const DC_SYNC = 2;       // payload = raw deflate bytes (host state snapshot)
+  const DC_SYNC = 2;       // payload = [epoch u8][deflated host state snapshot]
 
   const _enc = new TextEncoder();
   const _dec = new TextDecoder();
@@ -243,8 +245,9 @@ const App = (() => {
   }
 
   function teardownWebRTC() {
-    try { if (dc) dc.close(); } catch (_) {}
-    dc = null;
+    const channels = [dc, inputDc];
+    dc = inputDc = null;   // cleared first: onclose ignores channels that are no longer current
+    for (const ch of channels) { try { if (ch) ch.close(); } catch (_) {} }
     try { if (pc) pc.close(); } catch (_) {}
     pc = null;
     localIceBuffer = [];
@@ -384,8 +387,16 @@ const App = (() => {
       }
     };
     dc.onmessage = onDcMessage;
-    dc.onclose = onConnClose;
+    dc.onclose = () => { if (dc === channel) onConnClose(); };
     dc.onerror = () => { logDebug('RTCDataChannel error'); toast('Data channel error', 'error'); };
+  }
+
+  function attachInputChannel(channel) {
+    inputDc = channel;
+    inputDc.binaryType = 'arraybuffer';
+    inputDc.onmessage = (ev) => {
+      if (lockstep) lockstep.receive(new Uint8Array(ev.data), performance.now());
+    };
   }
 
   function onSocketRelay(msg) {
@@ -416,6 +427,8 @@ const App = (() => {
 
     const ch = pc.createDataChannel('nes', { ordered: true });
     attachDataChannel(ch);
+    // A late input packet is useless (the next one repeats it), so never retransmit or reorder.
+    attachInputChannel(pc.createDataChannel('input', { ordered: false, maxRetransmits: 0 }));
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -445,7 +458,10 @@ const App = (() => {
     pc.onicecandidate = (ev) => {
       if (ev.candidate) localIceBuffer.push(ev.candidate.toJSON());
     };
-    pc.ondatachannel = (ev) => attachDataChannel(ev.channel);
+    pc.ondatachannel = (ev) => {
+      if (ev.channel.label === 'input') attachInputChannel(ev.channel);
+      else attachDataChannel(ev.channel);
+    };
 
     await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
     for (const c of payload.ice || []) {
@@ -470,9 +486,7 @@ const App = (() => {
       toast('Player 2 disconnected. Waiting for new player...', 'error');
       p2Joined = false;
       teardownWebRTC();
-      if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-      if (btnSyncInterval) { clearInterval(btnSyncInterval); btnSyncInterval = null; }
-      if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+      stopLoop();
       showScreen('host');
       setHostStatus('Player 2 left. Room is still open: ' + roomCode);
       document.getElementById('host-progress').classList.add('hidden');
@@ -548,9 +562,7 @@ const App = (() => {
       if (info && info.role === 'p2') {
         teardownWebRTC();
         p2Joined = false;
-        if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
-        if (btnSyncInterval) { clearInterval(btnSyncInterval); btnSyncInterval = null; }
-        if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+        stopLoop();
         showScreen('host');
         setHostStatus('Player 2 left. Room is still open: ' + roomCode);
         document.getElementById('host-progress').classList.add('hidden');
@@ -588,6 +600,7 @@ const App = (() => {
     const reader = new FileReader();
     reader.onload = e => {
       romBuffer = e.target.result;
+      nes = null;   // a newly picked ROM always starts a new game
       if (p2Joined) {
         // P2 is already waiting — send ROM right away
         setHostStatus('Sending ROM to Player 2...');
@@ -712,23 +725,11 @@ const App = (() => {
         initAndPlay();
         break;
 
-      case 'btns':
-        if (!nes) return;
-        const remote = (role === 'host') ? 2 : 1;
-        const newState = msg.s;
-        let changed = false;
-        for (let i = 0; i < 8; i++) {
-          if (newState[i] && !remoteBtnState[i]) {
-            nes.buttonDown(remote, i);
-            remoteBtnState[i] = 1;
-            changed = true;
-          } else if (!newState[i] && remoteBtnState[i]) {
-            nes.buttonUp(remote, i);
-            remoteBtnState[i] = 0;
-            changed = true;
-          }
+      case 'hash':
+        if (role === 'host' && lockstep && msg.e === lockstep.epoch) {
+          peerHashes.set(msg.f, msg.h);
+          checkHash(msg.f);
         }
-        if (changed) logDebug(`Applied remote buttons: [${newState.join(',')}]`);
         break;
 
       case 'rom_ready':
@@ -736,36 +737,90 @@ const App = (() => {
         if (role === 'host') {
           send({ t: 'game_start' });
           initAndPlay();
-          // Force an immediate sync so P2 snaps to exact current state if Host resumed
-          if (nes) {
-            try { send({ t: 'sync', d: compressState(nes.toJSON()) }); } catch(e) {}
-          }
+          if (nes) sendSnapshot();
         }
         break;
 
       case 'sync':
-        // Host's state snapshot — P2 decompresses and applies it to stay in perfect sync
         if (role === 'p2' && nes) {
           try {
-            logDebug('Received compressed state sync from Host.');
-            const stateObj = decompressState(msg.d);
-            nes.fromJSON(stateObj);
-            
-            // CRITICAL FIX: nes.fromJSON() overwrites the emulator's internal controller memory.
-            // If the Host's state thinks we are NOT holding UP, but our physical finger is on the UP key,
-            // the game will stop moving us. We MUST immediately re-apply our local physical keys!
-            for (let i=0; i<8; i++) {
-              if (localBtnState[i]) nes.buttonDown(myPlayer, i);
-              else nes.buttonUp(myPlayer, i);
-              
-              if (remoteBtnState[i]) nes.buttonDown(1, i); // Host is player 1
-              else nes.buttonUp(1, i);
-            }
-            logDebug('State applied and physical keys restored.');
-          } catch(e) { logDebug(`Sync apply failed: ${e.message}`); }
+            applySnapshot(msg.d[0], msg.d.subarray(1));
+          } catch (e) {
+            logNet('error', 'Could not apply host snapshot', e);
+            toast('Sync failed: ' + e.message, 'error');
+          }
         }
         break;
     }
+  }
+
+  // ── Lockstep session ──────────────────────────────────────────
+  // A snapshot is the common starting point: both sides load the same bytes and count from frame 0.
+  // Sent when the game starts, when a player rejoins, and if the RAM hashes ever disagree.
+  function sendSnapshot() {
+    syncEpoch = (syncEpoch + 1) & 255;
+    const state = compressState(nes.toJSON());
+    const blob = new Uint8Array(1 + state.length);
+    blob[0] = syncEpoch;
+    blob.set(state, 1);
+    send({ t: 'sync', d: blob });
+    applySnapshot(syncEpoch, state);   // the host reloads it too, so both start bit-identical
+  }
+
+  function applySnapshot(epoch, state) {
+    nes.fromJSON(decompressState(state));
+    leftBuf = []; rightBuf = [];
+    myHashes.clear(); peerHashes.clear();
+    lockstep = new Lockstep({
+      player: myPlayer,
+      epoch,
+      previous: lockstep,
+      send: (pkt) => {
+        if (inputDc && inputDc.readyState === 'open') { try { inputDc.send(pkt); } catch (_) {} }
+      },
+      readInput: () => { const b = heldBtns | tappedBtns; tappedBtns = 0; return b; },
+      runFrame,
+    });
+    logNet('log', 'Lockstep started', { epoch, bytes: state.length });
+  }
+
+  const HASH_EVERY = 60;
+  function runFrame(frame, p1, p2) {
+    if (frame % HASH_EVERY === 0) reportHash(frame);
+    for (let b = 0; b < 8; b++) {
+      if (p1 >> b & 1) nes.buttonDown(1, b); else nes.buttonUp(1, b);
+      if (p2 >> b & 1) nes.buttonDown(2, b); else nes.buttonUp(2, b);
+    }
+    nes.frame();
+  }
+
+  /** FNV-1a over CPU RAM and cartridge RAM. */
+  function hashRam() {
+    const mem = nes.cpu.mem;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < 0x800; i++) h = Math.imul(h ^ mem[i], 0x01000193);
+    for (let i = 0x6000; i < 0x8000; i++) h = Math.imul(h ^ mem[i], 0x01000193);
+    return h >>> 0;
+  }
+
+  function reportHash(frame) {
+    const h = hashRam();
+    if (role === 'host') { myHashes.set(frame, h); checkHash(frame); }
+    else send({ t: 'hash', e: lockstep.epoch, f: frame, h });
+  }
+
+  let resyncTimer = null;
+  function checkHash(frame) {
+    if (!myHashes.has(frame) || !peerHashes.has(frame)) return;
+    const same = myHashes.get(frame) === peerHashes.get(frame);
+    myHashes.delete(frame); peerHashes.delete(frame);
+    if (same || resyncTimer) return;
+    logNet('error', 'DESYNC detected — resyncing from host', { frame });
+    // Deferred: we may be in the middle of running a frame.
+    resyncTimer = setTimeout(() => {
+      resyncTimer = null;
+      if (nes && lockstep) sendSnapshot();
+    }, 0);
   }
 
   // ── Compression helpers ───────────────────────────────────────
@@ -813,6 +868,7 @@ const App = (() => {
       offset += chunk.length;
     }
     romBuffer = bytes.buffer;
+    nes = null;
     setJoinProgress(1, '✓ ROM received! Ready to play.');
     toast('ROM received!', 'success');
     // Tell host we're ready
@@ -821,36 +877,14 @@ const App = (() => {
 
   // ── Start emulation ───────────────────────────────────────────
   function initAndPlay() {
-    let resumed = false;
-    if (nes) {
-      resumed = true;
-      if (!rafId) startLoop();
-    } else {
-      initCanvas(); initAudio(); initNES(); startLoop();
+    const resumed = !!nes;
+    if (!nes) {
+      initCanvas();
+      if (!audioCtx) initAudio();
+      initNES();
     }
+    startLoop();   // idles until a snapshot starts the lockstep session
     showScreen('game');
-
-    // Automatically correct stuck keys every 100ms
-    if (!btnSyncInterval) {
-      btnSyncInterval = setInterval(() => {
-        if (nes && dc && dc.readyState === 'open') {
-          send({ t: 'btns', s: localBtnState });
-        }
-      }, 100);
-    }
-
-    // Host sends compressed state to P2 every 5 seconds to keep emulators in perfect sync
-    if (role === 'host' && !syncInterval) {
-      syncInterval = setInterval(() => {
-        if (nes && dc && dc.readyState === 'open') {
-          try { 
-            const stateData = compressState(nes.toJSON());
-            send({ t: 'sync', d: stateData }); 
-            logDebug('Sent state sync to Player 2.');
-          } catch(e) { logDebug('Failed to send sync.'); }
-        }
-      }, 5000);
-    }
 
     const msg = role === 'host' 
       ? (resumed ? 'Game resumed! You are P1.' : 'Game started! You are P1.')
@@ -862,6 +896,7 @@ const App = (() => {
     canvas    = document.getElementById('nes-canvas');
     ctx2d     = canvas.getContext('2d');
     imageData = ctx2d.createImageData(256, 240);
+    buf32 = null;
   }
 
   function initAudio() {
@@ -912,35 +947,70 @@ const App = (() => {
     ctx2d.putImageData(imageData, 0, 0);
   }
 
-  let lastFrameTime = 0, unsimulatedMs = 0;
-  const FRAME_MS = 1000 / 60;
+  // Browsers stop requestAnimationFrame in hidden tabs, which would freeze the other player too.
+  // Worker timers keep running, so they drive the game while this tab is hidden.
+  let hiddenTicker = null;
+  function updateHiddenTicker() {
+    const wanted = rafId !== null && document.hidden;
+    if (wanted && !hiddenTicker) {
+      const url = URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 8)'], { type: 'text/javascript' }));
+      hiddenTicker = new Worker(url);
+      URL.revokeObjectURL(url);
+      hiddenTicker.onmessage = gameTick;
+    } else if (!wanted && hiddenTicker) {
+      hiddenTicker.terminate();
+      hiddenTicker = null;
+    }
+  }
+  document.addEventListener('visibilitychange', updateHiddenTicker);
 
   function startLoop() {
-    function loop(ts) {
-      rafId = requestAnimationFrame(loop);
-      if (!lastFrameTime) lastFrameTime = ts;
-      const dt = ts - lastFrameTime; lastFrameTime = ts;
-      unsimulatedMs += dt;
-      if (unsimulatedMs > 100) unsimulatedMs = 100;
-      if (!nes) return;
-      while (unsimulatedMs >= FRAME_MS) { nes.frame(); frameCount++; unsimulatedMs -= FRAME_MS; }
-    }
+    if (rafId !== null) return;
+    const loop = () => { rafId = requestAnimationFrame(loop); gameTick(); };
     rafId = requestAnimationFrame(loop);
+    updateHiddenTicker();
   }
+
+  function stopLoop() {
+    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+    if (resyncTimer) { clearTimeout(resyncTimer); resyncTimer = null; }
+    lockstep = null;
+    updateHiddenTicker();
+    releaseKeys();
+    showWaiting(false);
+  }
+
+  let lastStatsAt = 0;
+  function gameTick() {
+    if (!nes || !lockstep) return;
+    const now = performance.now();
+    try {
+      lockstep.tick(now);
+    } catch (e) {
+      logNet('error', 'Emulator crashed', e);
+      toast('Game crashed: ' + e.message, 'error');
+      stopLoop();
+      return;
+    }
+    showWaiting(lockstep.stalledFor(now) > 500);
+    if (now - lastStatsAt > 1000) {
+      lastStatsAt = now;
+      logDebug(`frame ${lockstep.frame} | delay ${lockstep.delay}f | rtt ${lockstep.rtt === null ? '?' : lockstep.rtt.toFixed(0)}ms | ahead ${lockstep.ahead.toFixed(1)} | stalls ${lockstep.stalls}`);
+    }
+  }
+
+  function showWaiting(on) {
+    document.getElementById('net-wait').classList.toggle('hidden', !on);
+  }
+
+  function releaseKeys() { heldBtns = 0; tappedBtns = 0; }
 
   function setupKeys() {
     if (keysSetup) return;  // only register once
     keysSetup = true;
 
-    // Toggle Debug Log with Backtick `
-    document.addEventListener('keydown', e => {
-      if (e.key === '`' || e.key === '~') {
-        debugEnabled = !debugEnabled;
-        const container = document.getElementById('debug-logs');
-        if (container) container.style.display = debugEnabled ? 'block' : 'none';
-        logDebug(`Debug logs toggled ${debugEnabled ? 'ON' : 'OFF'}`);
-      }
-    });
+    // keyup never arrives if the window loses focus while a key is down
+    window.addEventListener('blur', releaseKeys);
 
     document.addEventListener('keydown', e => {
       if (isRemapping) {
@@ -963,12 +1033,9 @@ const App = (() => {
       const btn = myKeys[e.key];
       if (btn === undefined) return;
       e.preventDefault();
-      if (!localBtnState[btn]) {
-        localBtnState[btn] = 1;
-        nes.buttonDown(myPlayer, btn);
-        send({ t: 'btns', s: localBtnState });
-        logDebug(`Key pressed. Local state: [${localBtnState.join(',')}]`);
-      }
+      if (e.repeat) return;
+      heldBtns |= 1 << btn;     // only recorded here; the lockstep loop samples it once per frame
+      tappedBtns |= 1 << btn;
     });
 
     document.addEventListener('keyup', e => {
@@ -977,12 +1044,7 @@ const App = (() => {
       const btn = myKeys[e.key];
       if (btn === undefined) return;
       e.preventDefault();
-      if (localBtnState[btn]) {
-        localBtnState[btn] = 0;
-        nes.buttonUp(myPlayer, btn);
-        send({ t: 'btns', s: localBtnState });
-        logDebug(`Key released. Local state: [${localBtnState.join(',')}]`);
-      }
+      heldBtns &= ~(1 << btn);
     });
   }
 
@@ -1002,23 +1064,17 @@ const App = (() => {
 
   // ── Cleanup ───────────────────────────────────────────────────
   function cleanup() {
-    if (rafId)    { cancelAnimationFrame(rafId); rafId = null; }
-    if (btnSyncInterval) { clearInterval(btnSyncInterval); btnSyncInterval = null; }
-    if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+    stopLoop();
     if (nes)      { nes = null; }
     if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
-    if (dc) { try { dc.close(); } catch (_) {} dc = null; }
-    if (pc) { try { pc.close(); } catch (_) {} pc = null; }
+    teardownWebRTC();
     teardownSocket();
     _cachedSignalUrl = undefined;
     leftBuf = []; rightBuf = [];
     romBuffer = null; romChunks = {};
     romTotalChunks = 0; romReceivedCount = 0;
-    frameCount = 0; role = null; roomCode = null; p2Joined = false;
-    localBtnState = [0,0,0,0,0,0,0,0];
-    remoteBtnState = [0,0,0,0,0,0,0,0];
+    role = null; roomCode = null; p2Joined = false;
     buf32 = null;  // reset so new imageData gets a fresh view
-    lastFrameTime = 0; unsimulatedMs = 0;  // reset game loop timing
     document.getElementById('room-code').innerHTML = '<span class="blink">CONNECTING...</span>';
     document.getElementById('btn-copy').disabled = true;
     document.getElementById('host-status').textContent = 'Getting your room code...';

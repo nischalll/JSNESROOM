@@ -103,6 +103,7 @@
       <canvas id="nes-canvas" width="256" height="240"></canvas>
       <div class="scanlines"></div>
       <div class="crt-corners"></div>
+      <div id="net-wait" class="net-wait hidden">WAITING FOR OTHER PLAYER...</div>
     </div>
 
     <div class="controls-guide">
@@ -125,6 +126,7 @@
 
   <!-- app.js defaults: https://jsnesroom.vercel.app → signaling https://jsnesroom.onrender.com ; localhost → :9000 -->
   <!-- Override: <script>window.NES_SIGNAL_URL='https://…';</script> before app.js -->
+  <script src="lockstep.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
