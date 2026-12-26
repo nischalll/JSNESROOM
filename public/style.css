@@ -31,8 +31,8 @@ html, body {
   position: fixed;
   inset: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;      /* safe: tall content stays scrollable on short screens */
+  justify-content: safe center;
   opacity: 0;
   pointer-events: none;
   transform: scale(0.97);
@@ -333,7 +333,7 @@ html, body {
   border-radius: 6px;
   color: var(--p2);
   font-family: var(--pixel);
-  font-size: 14px;
+  font-size: 16px;               /* below 16px iOS zooms the page on focus */
   letter-spacing: 4px;
   text-align: center;
   outline: none;
@@ -403,8 +403,9 @@ html, body {
 }
 #nes-canvas {
   display: block;
-  width: 512px;
-  height: 480px;
+  width: min(512px, (100vh - 275px) * 256 / 240);   /* shrink on short screens so the buttons stay visible */
+  height: auto;
+  aspect-ratio: 256 / 240;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
 }
@@ -474,7 +475,10 @@ kbd {
   transition: opacity 0.3s, transform 0.3s;
   pointer-events: none;
   z-index: 1000;
-  white-space: nowrap;
+  width: max-content;
+  max-width: 92vw;
+  text-align: center;
+  line-height: 1.6;
   letter-spacing: 1px;
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
@@ -495,9 +499,11 @@ kbd {
 
 /* ===== RESPONSIVE ===== */
 @media (max-width: 560px) {
-  #nes-canvas { width: 100vw; height: calc(100vw * 240/256); }
+  #nes-canvas { width: calc(100vw - 26px); }
   .controls-guide { font-size: 10px; gap: 10px; padding: 10px; }
   .ctrl-title { font-size: 6px; }
+  .panel { padding: 24px 18px; }
+  .room-box { padding: 20px 12px; }
 }
 
 /* ===== NETWORK STALL NOTICE ===== */
@@ -513,4 +519,138 @@ kbd {
   font-family: 'Press Start 2P', monospace;
   font-size: 9px;
   text-align: center;
+}
+
+/* ===== GAME ACTIONS / FULLSCREEN ===== */
+.game-actions { display: flex; gap: 10px; }
+.pad-remap { display: none; }
+.icon { width: 1.3em; height: 1.3em; vertical-align: middle; }
+
+.fullscreen #screen-game { padding: 0; background: #000; }
+.fullscreen .game-header, .fullscreen .controls-guide { display: none; }
+.fullscreen .canvas-wrap { border: 0; box-shadow: none; }
+.fullscreen #nes-canvas { width: min(100vw, 100vh * 256 / 240); height: auto; aspect-ratio: 256 / 240; }
+.fullscreen .game-actions {
+  position: absolute;
+  top: 8px; right: 8px;
+  margin: 0;
+  z-index: 10;
+  opacity: 0.35;
+  transition: opacity 0.2s;
+}
+.fullscreen .game-actions:hover { opacity: 1; }
+.fullscreen .game-actions .label { display: none; }
+
+/* ===== ON-SCREEN CONTROLLER ===== */
+.touch-controls { display: none; }
+
+.touch #screen-game {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: #000;
+  touch-action: none;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.touch .controls-guide, .touch .game-actions .label { display: none; }
+.touch.has-pad .pad-remap { display: block; }
+.touch .canvas-wrap { border: 0; border-radius: 0; box-shadow: none; }
+.touch #nes-canvas { height: auto; aspect-ratio: 256 / 240; }
+.touch .game-actions { position: absolute; margin: 0; z-index: 10; opacity: 0.75; }
+.touch .game-actions .btn { font-size: 14px; padding: 0; width: 40px; height: 40px; box-shadow: none; }
+.touch .toast { bottom: auto; top: calc(56px + env(safe-area-inset-top)); }
+
+.touch .touch-controls {
+  --pad: 150px;
+  --round: 72px;
+  display: block;
+  position: absolute;
+  touch-action: none;
+}
+.t-dpad, .t-ab, .t-menu { position: absolute; }
+.t-dpad {
+  width: var(--pad); height: var(--pad);
+  border-radius: 50%;
+  background: rgba(255,255,255,0.07);
+  border: 1px solid rgba(255,255,255,0.12);
+}
+.t-dpad i {
+  position: absolute;
+  background: rgba(200,200,255,0.3);
+  border-radius: 8px;
+  pointer-events: none;
+}
+.t-v { left: 34%; right: 34%; top: 6%; bottom: 6%; }
+.t-h { top: 34%; bottom: 34%; left: 6%; right: 6%; }
+.t-dpad.up .t-v { box-shadow: inset 0 calc(var(--pad) * 0.28) 0 var(--p1); }
+.t-dpad.dn .t-v { box-shadow: inset 0 calc(var(--pad) * -0.28) 0 var(--p1); }
+.t-dpad.lt .t-h { box-shadow: inset calc(var(--pad) * 0.28) 0 0 var(--p1); }
+.t-dpad.rt .t-h { box-shadow: inset calc(var(--pad) * -0.28) 0 0 var(--p1); }
+
+.t-ab { width: calc(var(--round) * 2 + 8px); height: calc(var(--round) * 1.45); }
+.t-round, .t-pill {
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--pixel);
+  color: #fff;
+}
+.t-round {
+  position: absolute;
+  width: var(--round); height: var(--round);
+  border-radius: 50%;
+  font-size: 18px;
+  background: rgba(255,79,139,0.4);
+  border: 2px solid rgba(255,79,139,0.8);
+}
+.t-b { left: 0; bottom: 0; }
+.t-a { right: 0; top: 0; }
+.t-menu { display: flex; gap: 14px; }
+.t-pill {
+  width: 70px; height: 28px;
+  border-radius: 14px;
+  font-size: 8px;
+  background: rgba(200,200,255,0.18);
+  border: 1px solid rgba(200,200,255,0.35);
+}
+.t-round.down, .t-pill.down { background: #fff; color: #000; }
+
+/* Portrait: game on top, controller underneath */
+@media (orientation: portrait) {
+  .touch #screen-game { justify-content: flex-start; padding-top: env(safe-area-inset-top); }
+  .touch .game-header { display: flex; padding: 14px 104px 14px 10px; max-width: none; }
+  .touch.has-pad .game-header { padding-right: 154px; }
+  .touch .game-name { display: none; }
+  .touch .game-actions { top: calc(5px + env(safe-area-inset-top)); right: 8px; }
+  .touch #nes-canvas { width: min(100vw, (100vh - 330px) * 256 / 240); width: min(100vw, (100dvh - 330px) * 256 / 240); }
+  .touch .touch-controls {
+    --pad: clamp(130px, 42vw, 210px);
+    --round: clamp(60px, 20vw, 96px);
+    left: 0; right: 0; bottom: 0;
+    height: 270px;
+    margin-bottom: env(safe-area-inset-bottom);
+  }
+  .t-dpad { left: 14px; bottom: 66px; }
+  .t-ab { right: 14px; bottom: calc(66px + (var(--pad) - var(--round) * 1.45) / 2); }
+  .t-menu { left: 50%; transform: translateX(-50%); bottom: 18px; }
+}
+
+/* Landscape: game in the middle, thumbs on either side */
+@media (orientation: landscape) {
+  .touch .game-header { display: none; }
+  .touch #nes-canvas { width: min(100vw, 100vh * 256 / 240); width: min(100vw, 100dvh * 256 / 240); }
+  .touch .game-actions {
+    top: calc(8px + env(safe-area-inset-top));
+    right: calc(8px + env(safe-area-inset-right));
+  }
+  .touch .touch-controls {
+    --side: calc((100vw - 100vh * 256 / 240) / 2);
+    --pad: clamp(128px, var(--side) - 24px, 190px);
+    --round: clamp(56px, (var(--side) - 32px) / 2, 88px);
+    inset: 0;
+    margin: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .t-dpad { left: 10px; bottom: 16%; }
+  .t-ab { right: 10px; bottom: 24%; }
+  .t-menu { left: 10px; right: 10px; top: 14px; justify-content: flex-start; flex-direction: column; width: 70px; gap: 12px; }
 }

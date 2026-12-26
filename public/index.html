@@ -2,7 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#07071a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="NES Room">
   <title>NES Room — 2-Player Online</title>
   <meta name="description" content="Play NES games online with a friend. Load a ROM, share your room code, play together instantly.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -52,7 +57,7 @@
       <div class="rom-section">
         <label class="file-label" for="rom-input">
           <span id="rom-label-text">📁 SELECT ROM FILE (.nes)</span>
-          <input type="file" id="rom-input" accept=".nes" onchange="App.onRomSelected(event)">
+          <input type="file" id="rom-input" onchange="App.onRomSelected(event)">
         </label>
       </div>
 
@@ -73,6 +78,7 @@
         <label class="input-label">ROOM CODE FROM HOST</label>
         <input type="text" id="join-input" class="code-input"
           placeholder="e.g. abc123" maxlength="20"
+          autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false"
           onkeydown="if(event.key==='Enter') App.joinGame()">
       </div>
       <div id="join-status" class="status-msg hidden"></div>
@@ -119,7 +125,24 @@
       </div>
     </div>
 
-    <button class="btn btn-danger btn-small mt10" onclick="App.showWelcome()">✖ QUIT</button>
+    <div class="game-actions mt10">
+      <button class="btn btn-small btn-p1 pad-remap" onclick="App.startRemap()" aria-label="Remap gamepad">🎮</button>
+      <button class="btn btn-small btn-p1" onclick="App.toggleFullscreen()" aria-label="Full screen"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="2"/></svg><span class="label"> FULL SCREEN</span></button>
+      <button class="btn btn-danger btn-small" onclick="App.quitGame()" aria-label="Quit">✖<span class="label"> QUIT</span></button>
+    </div>
+
+    <!-- On-screen controller (shown on touch devices). data-btn = NES button number. -->
+    <div id="touch-controls" class="touch-controls">
+      <div class="t-dpad" data-pad="dpad"><i class="t-v"></i><i class="t-h"></i></div>
+      <div class="t-menu">
+        <div class="t-pill" data-btn="2" data-shape="pill">SELECT</div>
+        <div class="t-pill" data-btn="3" data-shape="pill">START</div>
+      </div>
+      <div class="t-ab">
+        <div class="t-round t-b" data-btn="1">B</div>
+        <div class="t-round t-a" data-btn="0">A</div>
+      </div>
+    </div>
   </div>
 
   <!-- Toast -->
@@ -129,6 +152,7 @@
   <!-- Override: <script>window.NES_SIGNAL_URL='https://…';</script> before app.js -->
   <script src="lockstep.js"></script>
   <script src="gamepad.js"></script>
+  <script src="touch.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

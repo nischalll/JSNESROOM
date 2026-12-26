@@ -76,6 +76,7 @@ const App = (() => {
   }
 
   window.addEventListener('gamepadconnected', (e) => {
+    document.body.classList.add('has-pad');
     logNet('log', 'Gamepad connected', { id: e.gamepad.id, mapping: e.gamepad.mapping || '(none)', buttons: e.gamepad.buttons.length, axes: e.gamepad.axes.length });
     toast(gamepads.isKnown(e.gamepad) ? '🎮 Gamepad connected' : '🎮 Gamepad connected. Wrong buttons? Use REMAP in game', 'success');
   });
@@ -83,6 +84,74 @@ const App = (() => {
     if (isRemapping && remapPad && remapPad.index === e.gamepad.index) isRemapping = false;
     toast('🎮 Gamepad disconnected', 'error');
   });
+
+  // ── Touch controls ────────────────────────────────────────────
+  let touchBtns = 0;          // bitmask of on-screen buttons held right now
+  const touchControls = new TouchControls(document.getElementById('touch-controls'), (mask, pressed) => {
+    touchBtns = mask;
+    if (isRemapping) return;
+    tappedBtns |= pressed;
+    if (pressed && navigator.vibrate) navigator.vibrate(8);
+  });
+
+  // Phones and tablets get the on-screen controller; hybrids get it on their first touch.
+  function enableTouch() { document.body.classList.add('touch'); }
+  if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) enableTouch();
+  window.addEventListener('touchstart', enableTouch, { once: true, passive: true });
+
+  // ── Fullscreen ────────────────────────────────────────────────
+  const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+
+  async function toggleFullscreen() {
+    const el = document.documentElement;
+    if (fullscreenElement()) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+      return;
+    }
+    const request = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!request) {   // iPhone browsers don't offer it to web pages
+      toast('On iPhone: Share → Add to Home Screen, then open it from there', 'success');
+      return;
+    }
+    try {
+      await request.call(el, { navigationUI: 'hide' });
+      if (document.body.classList.contains('touch')) await screen.orientation.lock('landscape');
+    } catch (e) { logDebug('Fullscreen/orientation: ' + e.message); }
+  }
+  function onFullscreenChange() { document.body.classList.toggle('fullscreen', !!fullscreenElement()); }
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+
+  // Easy to hit by accident on a phone, and it ends the game for both players: ask for a second tap.
+  let quitArmedUntil = 0;
+  function quitGame() {
+    if (document.body.classList.contains('touch') && performance.now() > quitArmedUntil) {
+      quitArmedUntil = performance.now() + 3000;
+      toast('Tap ✖ again to quit', 'error');
+      return;
+    }
+    quitArmedUntil = 0;
+    if (fullscreenElement()) toggleFullscreen();
+    showWelcome();
+  }
+
+  // ── Keep the phone awake while playing ────────────────────────
+  let wakeLock = null;
+  async function updateWakeLock() {
+    const playing = document.getElementById('screen-game').classList.contains('active');
+    if (!navigator.wakeLock) return;
+    try {
+      if (playing && !document.hidden && (!wakeLock || wakeLock.released)) wakeLock = await navigator.wakeLock.request('screen');
+      else if (!playing && wakeLock) { wakeLock.release(); wakeLock = null; }
+    } catch (_) {}
+  }
+  document.addEventListener('visibilitychange', updateWakeLock);
+
+  // Mobile browsers start audio suspended until the player touches something.
+  function unlockAudio() {
+    if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+  }
+  for (const type of ['pointerup', 'touchend', 'keydown']) window.addEventListener(type, unlockAudio, { passive: true });
 
   // ── State ─────────────────────────────────────────────────────
   let role     = null;   // 'host' | 'p2'
@@ -324,6 +393,7 @@ const App = (() => {
   function showScreen(name) {
     document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
     document.getElementById('screen-' + name).classList.add('active');
+    updateWakeLock();
   }
   function showWelcome() { cleanup(); showScreen('welcome'); }
 
@@ -644,9 +714,15 @@ const App = (() => {
   function onRomSelected(ev) {
     const file = ev.target.files[0];
     if (!file) return;
-    document.getElementById('rom-label-text').textContent = '✓ ' + file.name;
     const reader = new FileReader();
     reader.onload = e => {
+      // Checked here because phone file pickers can't filter by ".nes"
+      if (_dec.decode(new Uint8Array(e.target.result, 0, Math.min(4, file.size))) !== 'NES\x1a') {
+        toast('Not a .nes ROM (unzip it first?)', 'error');
+        ev.target.value = '';
+        return;
+      }
+      document.getElementById('rom-label-text').textContent = '✓ ' + file.name;
       romBuffer = e.target.result;
       nes = null;   // a newly picked ROM always starts a new game
       if (p2Joined) {
@@ -826,7 +902,7 @@ const App = (() => {
       send: (pkt) => {
         if (inputDc && inputDc.readyState === 'open') { try { inputDc.send(pkt); } catch (_) {} }
       },
-      readInput: () => { const b = heldBtns | padBtns | tappedBtns; tappedBtns = 0; return b; },
+      readInput: () => { const b = heldBtns | padBtns | touchBtns | tappedBtns; tappedBtns = 0; return b; },
       runFrame,
     });
     logNet('log', 'Lockstep started', { epoch, bytes: state.length });
@@ -1052,7 +1128,7 @@ const App = (() => {
     document.getElementById('net-wait').classList.toggle('hidden', !on);
   }
 
-  function releaseKeys() { heldBtns = 0; padBtns = 0; tappedBtns = 0; }
+  function releaseKeys() { heldBtns = 0; padBtns = 0; touchControls.release(); tappedBtns = 0; }
 
   function setupKeys() {
     if (keysSetup) return;  // only register once
@@ -1142,6 +1218,6 @@ const App = (() => {
     signalingUrl: getSignalUrl() || '(not set for this host — set NES_SIGNAL_URL or meta nes-signal-url)',
   });
 
-  return { startHost, showJoin, joinGame, copyRoomCode, onRomSelected, showWelcome, startRemap, disconnect: showWelcome };
+  return { startHost, showJoin, joinGame, copyRoomCode, onRomSelected, showWelcome, startRemap, toggleFullscreen, quitGame, disconnect: showWelcome };
 
 })();
