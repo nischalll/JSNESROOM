@@ -45,16 +45,15 @@ const App = (() => {
 
   function pollGamepads() {
     if (!navigator.getGamepads) return;
-    const { mask, pressed } = gamepads.poll(navigator.getGamepads());
+    const { mask, pressed } = gamepads.poll(navigator.getGamepads(), isRemapping);
     if (isRemapping) {
       padBtns = 0;
       if (document.hasFocus()) pressed.forEach(remapPadPress);
       return;
     }
     // Two windows on one computer both see the pad; only the focused one may use it.
-    const next = document.hasFocus() ? mask : 0;
-    tappedBtns |= next & ~padBtns;
-    padBtns = next;
+    padBtns = document.hasFocus() ? mask : 0;
+    updateInput();
   }
 
   function remapPadPress({ id, index, token }) {
@@ -90,7 +89,7 @@ const App = (() => {
   const touchControls = new TouchControls(document.getElementById('touch-controls'), (mask, pressed) => {
     touchBtns = mask;
     if (isRemapping) return;
-    tappedBtns |= pressed;
+    updateInput();
     if (pressed && navigator.vibrate) navigator.vibrate(8);
   });
 
@@ -102,35 +101,50 @@ const App = (() => {
   // ── Fullscreen ────────────────────────────────────────────────
   const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
 
+  // Missing on iPhone, where only videos may go full screen. Pages opened from the Home Screen already are.
+  const requestFullscreen = document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen;
+  const isHomeScreenApp = navigator.standalone === true || window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+  document.body.classList.toggle('home-screen-app', isHomeScreenApp);
+  document.body.classList.toggle('needs-home-screen', !requestFullscreen && !isHomeScreenApp);
+
   async function toggleFullscreen() {
     const el = document.documentElement;
     if (fullscreenElement()) {
       (document.exitFullscreen || document.webkitExitFullscreen).call(document);
       return;
     }
-    const request = el.requestFullscreen || el.webkitRequestFullscreen;
-    if (!request) {   // iPhone browsers don't offer it to web pages
-      toast('On iPhone: Share → Add to Home Screen, then open it from there', 'success');
+    if (!requestFullscreen) { document.getElementById('fs-help').classList.remove('hidden'); return; }
+    try {
+      await requestFullscreen.call(el, { navigationUI: 'hide' });
+    } catch (e) {
+      logNet('warn', 'Fullscreen refused', e);
+      toast('This browser did not allow full screen', 'error');
       return;
     }
-    try {
-      await request.call(el, { navigationUI: 'hide' });
-      if (document.body.classList.contains('touch')) await screen.orientation.lock('landscape');
-    } catch (e) { logDebug('Fullscreen/orientation: ' + e.message); }
+    // Android only; everywhere else the player just turns the device
+    if (document.body.classList.contains('touch') && screen.orientation && screen.orientation.lock) {
+      screen.orientation.lock('landscape').catch(() => {});
+    }
   }
+  function closeFullscreenHelp() { document.getElementById('fs-help').classList.add('hidden'); }
+
   function onFullscreenChange() { document.body.classList.toggle('fullscreen', !!fullscreenElement()); }
   document.addEventListener('fullscreenchange', onFullscreenChange);
   document.addEventListener('webkitfullscreenchange', onFullscreenChange);
 
-  // Easy to hit by accident on a phone, and it ends the game for both players: ask for a second tap.
-  let quitArmedUntil = 0;
+  /** Quit and reset lose progress for both players: true only on a second press within 3 seconds. */
+  let armed = null, armedUntil = 0;
+  function pressedTwice(action, prompt) {
+    const now = performance.now();
+    if (armed === action && now < armedUntil) { armed = null; return true; }
+    armed = action; armedUntil = now + 3000;
+    toast(prompt, 'error');
+    return false;
+  }
+
   function quitGame() {
-    if (document.body.classList.contains('touch') && performance.now() > quitArmedUntil) {
-      quitArmedUntil = performance.now() + 3000;
-      toast('Tap ✖ again to quit', 'error');
-      return;
-    }
-    quitArmedUntil = 0;
+    // Easy to hit by accident on a phone
+    if (document.body.classList.contains('touch') && !pressedTwice('quit', 'Tap ✖ again to quit')) return;
     if (fullscreenElement()) toggleFullscreen();
     showWelcome();
   }
@@ -165,9 +179,10 @@ const App = (() => {
   let localIceBuffer = []; // host/gather: ICE candidates bundled into offer/answer
   let nes      = null;
   let rafId    = null;
+  let padTimer = null;
   let keysSetup = false;  // prevent duplicate key listeners
   let heldBtns = 0;       // bitmask of buttons physically down right now
-  let tappedBtns = 0;     // pressed since the last sample, so sub-frame taps aren't lost
+  const input = new InputQueue();   // every change, in order, until a frame takes it
   let lockstep = null;    // current Lockstep or SoloSession (null = not playing)
   let syncEpoch = 0;      // host: bumped on every snapshot
   let myHashes = new Map(), peerHashes = new Map(); // host: frame → RAM hash, for desync checks
@@ -378,7 +393,7 @@ const App = (() => {
   }
 
   // Audio
-  let audioCtx = null, leftBuf = [], rightBuf = [];
+  let audioCtx = null, sound = null;
 
   // ROM
   let romBuffer = null, romChunks = {}, romTotalChunks = 0,
@@ -501,7 +516,7 @@ const App = (() => {
         }
         toast('Player 2 joined!', 'success');
       } else {
-        document.getElementById('join-status').textContent = '✓ Connected! Waiting for host to send ROM...';
+        setStatus(document.getElementById('join-status'), '✓ Connected! Waiting for host to send ROM...');
         toast('Connected to host!', 'success');
       }
     };
@@ -628,7 +643,7 @@ const App = (() => {
       initAndPlay();
     } catch (e) {
       logNet('error', 'Could not start game', e);
-      setRomStatus('✖ Could not start: ' + e.message);
+      setRomStatus('✖ Could not start: ' + e.message, true);
       return;
     }
     lockstep = new SoloSession({ readInput, runFrame });
@@ -643,6 +658,7 @@ const App = (() => {
     showScreen('host');
     document.getElementById('room-code').textContent = roomCode;
     document.getElementById('btn-copy').disabled = false;
+    document.getElementById('btn-invite').disabled = false;
     setHostStatus('Connecting to room server...');
     p2Joined = false;
 
@@ -650,7 +666,7 @@ const App = (() => {
     teardownSocket();
 
     if (typeof io !== 'function') {
-      setHostStatus('Socket.IO client missing. Check index.html script tag.');
+      setHostStatus('Socket.IO client missing. Check index.html script tag.', true);
       toast('Missing socket.io client', 'error');
       logNet('error', 'Socket.IO global `io` is missing — check index.html script tag.');
       return;
@@ -658,7 +674,7 @@ const App = (() => {
 
     const signalUrl = getSignalUrl();
     if (!signalUrl) {
-      setHostStatus(NO_SIGNAL_MSG);
+      setHostStatus(NO_SIGNAL_MSG, true);
       toast('Signaling URL not configured', 'error');
       logNet('error', 'getSignalUrl() returned null — not localhost and no NES_SIGNAL_URL / meta nes-signal-url.', {
         hint: 'Deploy signaling-server (Railway/Render/Fly) and set window.NES_SIGNAL_URL to that https URL.',
@@ -719,7 +735,7 @@ const App = (() => {
       const msg = err && err.message ? err.message : String(err);
       logDebug('socket connect_error: ' + msg);
       logNet('error', 'socket connect_error', { message: msg, signalUrl, err });
-      setHostStatus('Cannot reach signaling server: ' + signalUrl + ' — ' + msg);
+      setHostStatus('Cannot reach signaling server: ' + signalUrl + ' — ' + msg, true);
       toast('Signaling server offline or blocked', 'error');
     });
   }
@@ -731,9 +747,57 @@ const App = (() => {
       .catch(() => toast('Copy failed — please copy manually.', 'error'));
   }
 
+  /** Opens the phone's share sheet with a link that fills in the room code; copies the link elsewhere. */
+  async function inviteFriend() {
+    const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(roomCode)}`;
+    if (navigator.share && document.body.classList.contains('touch')) {
+      try { await navigator.share({ title: 'NES Room', text: `Join my NES game! Room code: ${roomCode}`, url }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }   // closed the share sheet
+    }
+    try { await navigator.clipboard.writeText(url); toast('Invite link copied!', 'success'); }
+    catch (_) { toast('Copy failed. Share the room code instead', 'error'); }
+  }
+
+  /** Opened from an invite link: go straight to the join screen. CONNECT stays a tap, which also enables sound. */
+  function openInvite() {
+    const code = new URLSearchParams(location.search).get('room');
+    if (!code) return;
+    history.replaceState(null, '', location.pathname);
+    showJoin();
+    document.getElementById('join-input').value = code.toUpperCase().slice(0, 20);
+    const statusEl = document.getElementById('join-status');
+    setStatus(statusEl, 'You\'re invited! Tap CONNECT to join.');
+    statusEl.classList.remove('hidden');
+  }
+
+  // The browser stores the last folder used with this picker id, separately from other uploads.
+  // Phones, Firefox and Safari keep the normal file input, where the folder is up to them.
+  const canUseRomPicker = !!window.showOpenFilePicker && !window.matchMedia('(pointer: coarse)').matches;
+  async function pickRom(ev) {
+    if (!canUseRomPicker || ev.target.matches('input')) return;   // a label click also clicks its input
+    ev.preventDefault();
+    const input = ev.currentTarget.querySelector('input');
+    const pickedFor = role;
+    let file;
+    try {
+      const [handle] = await window.showOpenFilePicker({ id: 'nes-roms' });
+      file = await handle.getFile();
+    } catch (e) {
+      if (e.name === 'AbortError') return;   // cancelled
+      logNet('warn', 'ROM picker failed, using the normal file input', e);
+      input.click();
+      return;
+    }
+    if (role === pickedFor) loadRomFile(file);
+  }
+
   function onRomSelected(ev) {
     const file = ev.target.files[0];
-    if (!file) return;
+    if (file) loadRomFile(file);
+    ev.target.value = '';   // so the same file can be picked again
+  }
+
+  function loadRomFile(file) {
     const reader = new FileReader();
     reader.onload = e => {
       // Checked here because phone file pickers can't filter by ".nes", and so that a ROM
@@ -741,9 +805,8 @@ const App = (() => {
       const problem = romProblem(e.target.result);
       if (problem) {
         logNet('error', 'ROM rejected', { file: file.name, problem });
-        setRomStatus('✖ ' + file.name + ': ' + problem);
+        setRomStatus('✖ ' + file.name + ': ' + problem, true);
         toast(problem, 'error');
-        ev.target.value = '';
         return;
       }
       document.getElementById(role === 'solo' ? 'solo-rom-label' : 'rom-label-text').textContent = '✓ ' + file.name;
@@ -775,13 +838,17 @@ const App = (() => {
     }
   }
 
-  function setRomStatus(msg) {
-    if (role === 'solo') document.getElementById('solo-status').textContent = msg;
-    else setHostStatus(msg);
+  function setStatus(el, msg, isError = false) {
+    el.textContent = msg;
+    el.classList.toggle('error', isError);
   }
 
-  function setHostStatus(msg) {
-    document.getElementById('host-status').textContent = msg;
+  function setRomStatus(msg, isError) {
+    setStatus(document.getElementById(role === 'solo' ? 'solo-status' : 'host-status'), msg, isError);
+  }
+
+  function setHostStatus(msg, isError) {
+    setStatus(document.getElementById('host-status'), msg, isError);
   }
 
   // ── P2 JOIN ───────────────────────────────────────────────────
@@ -794,7 +861,7 @@ const App = (() => {
     role = 'p2'; myPlayer = 2; myKeys = KEYS; roomCode = raw;
 
     const statusEl = document.getElementById('join-status');
-    statusEl.textContent = 'Connecting to room server...';
+    setStatus(statusEl, 'Connecting to room server...');
     statusEl.classList.remove('hidden');
     document.getElementById('btn-join-go').disabled = true;
 
@@ -802,7 +869,7 @@ const App = (() => {
     teardownSocket();
 
     if (typeof io !== 'function') {
-      statusEl.textContent = 'Socket.IO client missing.';
+      setStatus(statusEl, 'Socket.IO client missing.', true);
       document.getElementById('btn-join-go').disabled = false;
       toast('Missing socket.io client', 'error');
       logNet('error', 'Socket.IO global `io` is missing.');
@@ -811,7 +878,7 @@ const App = (() => {
 
     const signalUrl = getSignalUrl();
     if (!signalUrl) {
-      statusEl.textContent = NO_SIGNAL_MSG;
+      setStatus(statusEl, NO_SIGNAL_MSG, true);
       document.getElementById('btn-join-go').disabled = false;
       toast('Signaling URL not configured', 'error');
       logNet('error', 'getSignalUrl() returned null — set NES_SIGNAL_URL or meta nes-signal-url.', { page: location.href });
@@ -837,13 +904,13 @@ const App = (() => {
 
     socket.on('relay', onSocketRelay);
     socket.on('join_ok', () => {
-      statusEl.textContent = 'In room — waiting for host P2P handshake...';
+      setStatus(statusEl, 'In room — waiting for host P2P handshake...');
       logDebug('join_ok');
       logNet('log', 'join_ok', { roomCode, signalUrl });
     });
     socket.on('join_err', (err) => {
       const text = typeof err === 'string' ? err : 'Could not join room.';
-      statusEl.textContent = text;
+      setStatus(statusEl, text, true);
       document.getElementById('btn-join-go').disabled = false;
       toast(text, 'error');
       logNet('error', 'join_err', { err, roomCode, signalUrl });
@@ -861,7 +928,7 @@ const App = (() => {
 
     socket.on('connect_error', (err) => {
       const msg = err && err.message ? err.message : String(err);
-      statusEl.textContent = 'Cannot reach signaling: ' + signalUrl + ' — ' + msg;
+      setStatus(statusEl, 'Cannot reach signaling: ' + signalUrl + ' — ' + msg, true);
       document.getElementById('btn-join-go').disabled = false;
       toast('Signaling server offline or blocked', 'error');
       logDebug('socket connect_error: ' + msg);
@@ -903,7 +970,15 @@ const App = (() => {
       case 'game_error':
         toast('Other player could not start the game: ' + msg.error, 'error');
         if (role === 'p2') setJoinProgress(1, '✖ Host could not start the game. Waiting for another ROM...');
-        if (role === 'host') setHostStatus('✖ Player 2 could not start the game: ' + msg.error);
+        if (role === 'host') setHostStatus('✖ Player 2 could not start the game: ' + msg.error, true);
+        break;
+
+      case 'reset_request':
+        if (role === 'host') restartGame(2);
+        break;
+
+      case 'game_reset':
+        toast(msg.by === myPlayer ? 'Game reset' : 'Player ' + msg.by + ' reset the game', 'success');
         break;
 
       case 'rom_ready':
@@ -928,9 +1003,32 @@ const App = (() => {
     }
   }
 
+  // ── Reset ─────────────────────────────────────────────────────
+  function resetGame() {
+    document.activeElement.blur();   // or the space bar would press the button again
+    if (!nes || !pressedTwice('reset', 'Press reset again to restart the game')) return;
+    if (role === 'p2') send({ t: 'reset_request' });   // only the host may start a new session
+    else restartGame(1);
+  }
+
+  /** Starts the ROM from power-on. Online, the new snapshot moves both players to it together. */
+  function restartGame(by) {
+    if (!nes || (role === 'host' && (!dc || dc.readyState !== 'open'))) return;
+    initNES();
+    if (role === 'solo') {
+      if (sound) sound.clear();
+      lockstep = new SoloSession({ readInput, runFrame });
+      startLoop();
+    } else {
+      sendSnapshot();
+      send({ t: 'game_reset', by });
+    }
+    toast(by === myPlayer ? 'Game reset' : 'Player ' + by + ' reset the game', 'success');
+  }
+
   // ── Lockstep session ──────────────────────────────────────────
   // A snapshot is the common starting point: both sides load the same bytes and count from frame 0.
-  // Sent when the game starts, when a player rejoins, and if the RAM hashes ever disagree.
+  // Sent when the game starts or is reset, when a player rejoins, and if the RAM hashes ever disagree.
   function sendSnapshot() {
     syncEpoch = (syncEpoch + 1) & 255;
     const state = compressState(nes.toJSON());
@@ -943,7 +1041,7 @@ const App = (() => {
 
   function applySnapshot(epoch, state) {
     nes.fromJSON(decompressState(state));
-    leftBuf = []; rightBuf = [];
+    if (sound) sound.clear();
     myHashes.clear(); peerHashes.clear();
     lockstep = new Lockstep({
       player: myPlayer,
@@ -955,15 +1053,12 @@ const App = (() => {
       readInput,
       runFrame,
     });
+    startLoop();   // already running, unless the game had crashed
     logNet('log', 'Lockstep started', { epoch, bytes: state.length });
   }
 
-  /** Everything held right now, plus anything tapped since the last call. */
-  function readInput() {
-    const b = heldBtns | padBtns | touchBtns | tappedBtns;
-    tappedBtns = 0;
-    return b;
-  }
+  function updateInput() { input.set(heldBtns | padBtns | touchBtns); }
+  function readInput() { return input.next(); }
 
   const HASH_EVERY = 60;
   function runFrame(frame, p1, p2) {
@@ -1092,16 +1187,11 @@ const App = (() => {
   function initAudio() {
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const bufSize   = 2048;
+      // Smaller = less delay. Phones need more slack to avoid crackling.
+      const bufSize   = document.body.classList.contains('touch') ? 2048 : 1024;
       const processor = audioCtx.createScriptProcessor(bufSize, 0, 2);
-      processor.onaudioprocess = e => {
-        const L = e.outputBuffer.getChannelData(0);
-        const R = e.outputBuffer.getChannelData(1);
-        const size = Math.min(bufSize, leftBuf.length);
-        for (let i = 0; i < size; i++) { L[i] = leftBuf[i]; R[i] = rightBuf[i]; }
-        for (let i = size; i < bufSize; i++) { L[i] = 0; R[i] = 0; }
-        leftBuf.splice(0, size); rightBuf.splice(0, size);
-      };
+      sound = new SoundBuffer(audioCtx.sampleRate, bufSize);
+      processor.onaudioprocess = e => sound.pull(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1));
       processor.connect(audioCtx.destination);
     } catch(e) { console.warn('Audio init failed:', e); }
   }
@@ -1109,15 +1199,7 @@ const App = (() => {
   function initNES() {
     nes = new jsnes.NES({
       onFrame(fb)          { renderFrame(fb); },
-      onAudioSample(l, r)  { 
-        leftBuf.push(l); rightBuf.push(r); 
-        // Cap audio buffer to prevent latency buildup (max 8192 samples = ~185ms)
-        if (leftBuf.length > 8192) {
-          const excess = leftBuf.length - 8192;
-          leftBuf.splice(0, excess);
-          rightBuf.splice(0, excess);
-        }
-      }
+      onAudioSample(l, r)  { if (sound) sound.push(l, r); }
     });
     const bytes = new Uint8Array(romBuffer);
     let romStr = '';
@@ -1158,11 +1240,12 @@ const App = (() => {
     if (rafId !== null) return;
     const loop = () => { rafId = requestAnimationFrame(loop); gameTick(); };
     rafId = requestAnimationFrame(loop);
+    padTimer = setInterval(pollGamepads, 4);   // pads have no events: look more often than once per frame
     updateHiddenTicker();
   }
 
   function stopLoop() {
-    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; clearInterval(padTimer); }
     if (resyncTimer) { clearTimeout(resyncTimer); resyncTimer = null; }
     lockstep = null;
     updateHiddenTicker();
@@ -1194,7 +1277,7 @@ const App = (() => {
     document.getElementById('net-wait').classList.toggle('hidden', !on);
   }
 
-  function releaseKeys() { heldBtns = 0; padBtns = 0; touchControls.release(); tappedBtns = 0; }
+  function releaseKeys() { heldBtns = 0; padBtns = 0; touchControls.release(); updateInput(); }
 
   function setupKeys() {
     if (keysSetup) return;  // only register once
@@ -1226,8 +1309,8 @@ const App = (() => {
       if (btn === undefined) return;
       e.preventDefault();
       if (e.repeat) return;
-      heldBtns |= 1 << btn;     // only recorded here; the lockstep loop samples it once per frame
-      tappedBtns |= 1 << btn;
+      heldBtns |= 1 << btn;     // only recorded here; the game loop takes it from the queue
+      updateInput();
     });
 
     document.addEventListener('keyup', e => {
@@ -1237,6 +1320,7 @@ const App = (() => {
       if (btn === undefined) return;
       e.preventDefault();
       heldBtns &= ~(1 << btn);
+      updateInput();
     });
   }
 
@@ -1257,24 +1341,25 @@ const App = (() => {
   function cleanup() {
     stopLoop();
     if (nes)      { nes = null; }
-    if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+    if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; sound = null; }
     teardownWebRTC();
     teardownSocket();
     _cachedSignalUrl = undefined;
-    leftBuf = []; rightBuf = [];
+    if (sound) sound.clear();
     romBuffer = null; romChunks = {};
     romTotalChunks = 0; romReceivedCount = 0;
     role = null; roomCode = null; p2Joined = false;
     buf32 = null;  // reset so new imageData gets a fresh view
     document.getElementById('room-code').innerHTML = '<span class="blink">CONNECTING...</span>';
     document.getElementById('btn-copy').disabled = true;
-    document.getElementById('host-status').textContent = 'Getting your room code...';
+    document.getElementById('btn-invite').disabled = true;
+    setStatus(document.getElementById('host-status'), 'Getting your room code...');
     document.getElementById('host-progress').classList.add('hidden');
     document.getElementById('rom-label-text').textContent = '📁 SELECT ROM FILE (.nes)';
     document.getElementById('rom-input').value = '';
     document.getElementById('solo-rom-label').textContent = '📁 SELECT ROM FILE (.nes)';
     document.getElementById('solo-rom-input').value = '';
-    document.getElementById('solo-status').textContent = 'Pick a ROM to start playing.';
+    setStatus(document.getElementById('solo-status'), 'Pick a ROM to start playing.');
     document.getElementById('join-status').classList.add('hidden');
     document.getElementById('join-progress').classList.add('hidden');
     document.getElementById('join-input').value = '';
@@ -1286,6 +1371,8 @@ const App = (() => {
     signalingUrl: getSignalUrl() || '(not set for this host — set NES_SIGNAL_URL or meta nes-signal-url)',
   });
 
-  return { showSolo, showMulti, startHost, showJoin, joinGame, copyRoomCode, onRomSelected, showWelcome, startRemap, toggleFullscreen, quitGame, disconnect: showWelcome };
+  openInvite();
+
+  return { inviteFriend, showSolo, showMulti, startHost, showJoin, joinGame, copyRoomCode, pickRom, onRomSelected, resetGame, showWelcome, startRemap, toggleFullscreen, closeFullscreenHelp, quitGame, disconnect: showWelcome };
 
 })();

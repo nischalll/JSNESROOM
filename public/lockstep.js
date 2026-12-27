@@ -28,6 +28,72 @@
   const LOWER_DELAY_FAST_MS = 400;        // when way too long, e.g. after a loading hiccup
   const MAX_BACKLOG_MS = 100;    // don't fast-forward through long hiccups
 
+  /**
+   * Decides how many frames are due. On a ~60 Hz screen that must be exactly one per refresh:
+   * going by the clock alone, tiny timing jitter turns 1,1,1 into 0,2,1, which feels like lag.
+   * So the leftover time is nudged towards half a frame, as far as possible from both mistakes.
+   */
+  class FrameClock {
+    constructor() { this.last = null; this.due = FRAME_MS / 2; this.refresh = FRAME_MS; this.held = false; }
+    advance(now, speed = 1) {
+      const dt = this.last === null ? 0 : now - this.last;
+      if (this.last !== null) this.refresh += (Math.min(dt, 50) - this.refresh) * 0.05;
+      this.last = now;
+      if (Math.abs(this.refresh - FRAME_MS) < FRAME_MS * 0.05) this.due += (FRAME_MS / 2 - this.due) * 0.01;
+      // After waiting for the peer, run exactly one frame: catching up would only run into the next wait.
+      this.due = this.held ? FRAME_MS * 1.5 : Math.min(MAX_BACKLOG_MS, this.due + dt * speed);
+      this.held = false;
+    }
+    get ready() { return !this.held && this.due >= FRAME_MS; }
+    ran() { this.due -= FRAME_MS; }
+    /** The peer's buttons aren't here yet: try again on the next tick. */
+    hold() { this.held = true; }
+  }
+
+  const UP = 16, DOWN = 32, LEFT = 64, RIGHT = 128, DPAD = 240;
+  const MAX_QUEUED = 10;         // after a long wait, old presses are stale
+
+  /**
+   * Buttons between the player and the emulator. Fighting games read special moves frame by frame:
+   * down, down+left, left must arrive as three steps even if two happen within one frame. So changes
+   * wait in line, and a frame takes at most one d-pad change and one change of any other button.
+   */
+  class InputQueue {
+    constructor() { this.clear(); }
+    clear() { this.raw = 0; this.last = 0; this.out = 0; this.queue = []; this.lost = 0; }
+
+    /** mask = every button held right now, from all devices together */
+    set(mask) {
+      if (mask === this.raw) return;
+      const pressed = mask & ~this.raw;
+      this.raw = mask;
+      // A real NES d-pad can't press opposite sides and games misbehave if it does: the newest wins.
+      for (const [a, b] of [[UP, DOWN], [LEFT, RIGHT]]) {
+        if ((mask & a) && (mask & b)) {
+          if (pressed & a) this.lost = this.lost & ~a | b;
+          else if (pressed & b) this.lost = this.lost & ~b | a;
+        } else this.lost &= ~(a | b);
+      }
+      const clean = mask & ~this.lost;
+      if (clean === this.last) return;
+      this.last = clean;
+      this.queue.push(clean);
+      if (this.queue.length > MAX_QUEUED) this.queue.shift();
+    }
+
+    /** Buttons for the next frame. */
+    next() {
+      let changed = 0;
+      while (this.queue.length) {
+        const diff = this.queue[0] ^ this.out;
+        if ((diff & changed) || ((diff & DPAD) && (changed & DPAD))) break;
+        changed |= diff;
+        this.out = this.queue.shift();
+      }
+      return this.out;
+    }
+  }
+
   class Lockstep {
     /**
      * player    1 | 2 (which controller is local)
@@ -54,14 +120,14 @@
       this.delay = previous ? previous.delay : START_DELAY;
       this.rtt = previous ? previous.rtt : null;
       this.rttVar = previous ? previous.rttVar : 0;
+      this.recentRtt = [];
       this.lowerSince = null;
 
       this.peerFrame = 0;
       this.peerFrameAt = null;
       this.ahead = 0;                       // smoothed frames we lead the peer by
 
-      this.lastTick = null;
-      this.backlog = 0;
+      this.clock = new FrameClock();
       this.lastSend = -Infinity;
       this.lastPing = -Infinity;
       this.stalledSince = null;
@@ -72,25 +138,24 @@
 
     /** Call often (every animation frame). Runs however many frames are due. */
     tick(now) {
-      if (this.lastTick === null) this.lastTick = now;
-      this.backlog = Math.min(MAX_BACKLOG_MS, this.backlog + (now - this.lastTick) * this._speed(now));
-      this.lastTick = now;
+      this.clock.advance(now, this._speed(now));
 
-      let sampled = this._scheduleLocal();
-      while (this.backlog >= FRAME_MS) {
+      let sampled = false;
+      while (this.clock.ready) {
+        // Read the buttons right when a frame is due, not after the previous one: that would add a frame of lag.
+        sampled = this._scheduleLocal() || sampled;
         if (this.frame >= this.remoteCount) {
           if (this.stalledSince === null) { this.stalledSince = now; this.stalls++; }
-          this.backlog = FRAME_MS;          // resume the moment the input lands, without a sprint
+          this.clock.hold();
           break;
         }
         this.stalledSince = null;
         const i = this.frame % RING;
         const mine = this.local[i], theirs = this.remote[i];
         const f = this.frame++;
-        this.backlog -= FRAME_MS;
+        this.clock.ran();
         if (this.player === 1) this.runFrame(f, mine, theirs);
         else this.runFrame(f, theirs, mine);
-        sampled = this._scheduleLocal() || sampled;
       }
 
       if (now - this.lastPing >= PING_EVERY_MS) {
@@ -167,6 +232,9 @@
     /** Pick the smallest delay that hides one-way latency plus jitter. */
     _onRtt(sample, now) {
       if (!(sample >= 0)) return;
+      // Median of the last three: one hiccup must not add seconds of extra delay, a slower network still counts.
+      this.recentRtt = [...this.recentRtt.slice(-2), sample];
+      if (this.recentRtt.length === 3) sample = [...this.recentRtt].sort((a, b) => a - b)[1];
       if (this.rtt === null) { this.rtt = sample; this.rttVar = sample / 4; }
       else {
         this.rttVar += (Math.abs(sample - this.rtt) - this.rttVar) / 4;
@@ -189,7 +257,8 @@
     _speed(now) {
       if (this.peerFrameAt === null || this.rtt === null) return 1;
       const peerNow = this.peerFrame + (now - this.peerFrameAt + this.rtt / 2) / FRAME_MS;
-      this.ahead += (this.frame - peerNow - this.ahead) * 0.05;
+      // +1: the peer reports its frame count after running a frame, ours is read just before
+      this.ahead += (this.frame + 1 - peerNow - this.ahead) * 0.05;
       return this.ahead > 0.5 ? 1 - Math.min(0.05, (this.ahead - 0.5) * 0.02) : 1;
     }
   }
@@ -200,22 +269,20 @@
       this.readInput = readInput;
       this.runFrame = runFrame;
       this.frame = 0;
-      this.lastTick = null;
-      this.backlog = 0;
+      this.clock = new FrameClock();
     }
     stalledFor() { return 0; }
     receive() {}
     tick(now) {
-      if (this.lastTick === null) this.lastTick = now;
-      this.backlog = Math.min(MAX_BACKLOG_MS, this.backlog + now - this.lastTick);
-      this.lastTick = now;
-      while (this.backlog >= FRAME_MS) {
-        this.backlog -= FRAME_MS;
+      this.clock.advance(now);
+      while (this.clock.ready) {
+        this.clock.ran();
         this.runFrame(this.frame++, this.readInput(), 0);
       }
     }
   }
 
+  root.InputQueue = InputQueue;
   root.Lockstep = Lockstep;
   root.SoloSession = SoloSession;
   if (typeof module === 'object' && module.exports) module.exports = Lockstep;

@@ -11,7 +11,7 @@
   --p2:       #ff4f8b;
   --accent:   #7c3aed;
   --text:     #e0e0ff;
-  --muted:    #6b6b9a;
+  --muted:    #a0a0c8;
   --success:  #00ff88;
   --danger:   #ff3860;
   --pixel:    'Press Start 2P', monospace;
@@ -157,6 +157,7 @@ html, body {
 }
 .btn-danger:hover { background: rgba(255,56,96,0.1); }
 
+.btn-ghost { background: rgba(200,200,255,0.12); color: var(--text); border: 1px solid rgba(200,200,255,0.3); }
 .btn-small { font-size: 9px; padding: 10px 18px; }
 .mt20 { margin-top: 20px; }
 .mt10 { margin-top: 10px; }
@@ -261,6 +262,9 @@ html, body {
   word-break: break-all;
 }
 
+.room-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
+.room-box .room-code { margin-top: 10px; }
+
 /* ===== STATUS ===== */
 .status-msg {
   font-family: var(--pixel);
@@ -269,7 +273,9 @@ html, body {
   text-align: center;
   letter-spacing: 1px;
   line-height: 1.8;
+  overflow-wrap: anywhere;
 }
+.status-msg.error { color: #ff7a93; }
 .hidden { display: none !important; }
 
 /* ===== ROM FILE PICKER ===== */
@@ -280,17 +286,18 @@ html, body {
   justify-content: center;
   width: 100%;
   padding: 16px;
-  border: 2px dashed var(--border);
+  border: 2px dashed var(--p1);
+  background: rgba(0,229,255,0.08);
   border-radius: 8px;
   cursor: pointer;
   font-family: var(--pixel);
-  font-size: 9px;
-  color: var(--muted);
+  font-size: 10px;
+  color: var(--p1);
   transition: border-color 0.2s, color 0.2s;
   text-align: center;
   line-height: 1.8;
 }
-.file-label:hover { border-color: var(--p1); color: var(--p1); }
+.file-label:hover { background: rgba(0,229,255,0.18); }
 .file-label input[type="file"] { display: none; }
 
 /* ===== PROGRESS ===== */
@@ -340,6 +347,7 @@ html, body {
   outline: none;
   transition: border-color 0.2s, box-shadow 0.2s;
 }
+.code-input::placeholder { color: var(--muted); opacity: 0.35; }
 .code-input:focus {
   border-color: var(--p2);
   box-shadow: 0 0 12px rgba(255,79,139,0.3);
@@ -507,6 +515,46 @@ kbd {
   .room-box { padding: 20px 12px; }
 }
 
+/* ===== MENUS ON PHONES ===== */
+@media (max-width: 560px), (pointer: coarse) {
+  .screen { padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+  .panel { gap: 18px; }
+  /* Sentences are hard to read in the pixel font at phone size */
+  .hint, .status-msg, .progress-label { font-family: var(--sans); font-size: 15px; letter-spacing: 0; line-height: 1.5; }
+  .hint { margin-top: 0; }
+  .logo-sub, .room-label, .input-label { font-size: 10px; letter-spacing: 1px; line-height: 1.6; }
+  .room-code { font-size: 26px; letter-spacing: 4px; }
+  .code-input { font-size: 20px; padding: 16px 8px; }
+  .file-label { font-size: 11px; padding: 20px 12px; }
+  .toast { font-family: var(--sans); font-size: 14px; letter-spacing: 0; padding: 12px 18px; }
+  .welcome-content .btn, .panel .btn { min-height: 48px; font-size: 11px; }
+  .panel .mt20 { margin-top: 0; }
+}
+@media (max-width: 560px) {
+  .welcome-content, .welcome-content .btn-group, .panel .btn-group { width: 100%; max-width: 340px; }
+  .btn-group .btn { width: 100%; }
+  .btn-group { gap: 12px; }
+  .welcome-content .btn, .panel .btn-p1, .panel .btn-p2 { min-height: 54px; font-size: 12px; }
+  .room-actions { flex-direction: column; }
+}
+/* Phone held sideways: host screen in two columns so nothing is cut off */
+@media (max-height: 480px) and (orientation: landscape) {
+  .screen { padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)); }
+  .panel { padding: 16px 20px; gap: 12px; }
+  .welcome-content { gap: 14px; }
+  .logo-icon { font-size: 44px; }
+  .logo-title { font-size: 26px; }
+  #screen-host .panel {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    max-width: 700px;
+    column-gap: 20px;
+  }
+  #screen-host .screen-title { grid-column: 1 / -1; text-align: center; }
+  #screen-host .room-box { grid-column: 1; grid-row: 2 / 6; align-self: center; padding: 18px 12px; }
+  #screen-host .panel > :not(.room-box):not(.screen-title) { grid-column: 2; justify-self: stretch; }
+}
+
 /* ===== NETWORK STALL NOTICE ===== */
 .net-wait {
   position: absolute;
@@ -526,6 +574,7 @@ kbd {
 .game-actions { display: flex; gap: 10px; }
 .pad-remap { display: none; }
 .solo .multi-only { display: none; }
+.sym { font-family: var(--sans); font-size: 1.4em; line-height: 1; vertical-align: 0.05em; }
 .icon { width: 1.3em; height: 1.3em; vertical-align: middle; }
 
 .fullscreen #screen-game { padding: 0; background: #000; }
@@ -543,6 +592,18 @@ kbd {
 .fullscreen .game-actions:hover { opacity: 1; }
 .fullscreen .game-actions .label { display: none; }
 
+.iphone-only { display: none; }
+.needs-home-screen .iphone-only { display: inline-block; }
+.home-screen-app #btn-fullscreen { display: none; }
+.fs-help {
+  position: fixed; inset: 0; z-index: 900;
+  display: flex; align-items: safe center; justify-content: center;
+  padding: 16px; overflow-y: auto;
+  background: rgba(0,0,0,0.75);
+}
+.fs-help ol { padding-left: 22px; display: grid; gap: 12px; font-size: 16px; line-height: 1.45; }
+.fs-help strong { color: var(--p1); }
+
 /* ===== ON-SCREEN CONTROLLER ===== */
 .touch-controls { display: none; }
 
@@ -556,13 +617,13 @@ kbd {
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
 }
-.touch .controls-guide, .touch .game-actions .label { display: none; }
+.touch .controls-guide, .touch .game-actions .label, .touch .role-name { display: none; }
 .touch.has-pad .pad-remap { display: block; }
 .touch .canvas-wrap { border: 0; border-radius: 0; box-shadow: none; }
 .touch #nes-canvas { height: auto; aspect-ratio: 256 / 240; }
-.touch .game-actions { position: absolute; margin: 0; z-index: 10; opacity: 0.75; }
+.touch .game-actions { position: absolute; margin: 0; gap: 4px; z-index: 10; opacity: 0.75; }
 .touch .game-actions .btn { font-size: 14px; padding: 0; width: 40px; height: 40px; box-shadow: none; }
-.touch .toast { bottom: auto; top: calc(56px + env(safe-area-inset-top)); }
+body:has(#screen-game.active) .toast { bottom: auto; top: calc(56px + env(safe-area-inset-top)); }
 
 .touch .touch-controls {
   --pad: 150px;
@@ -586,6 +647,19 @@ kbd {
 }
 .t-v { left: 34%; right: 34%; top: 6%; bottom: 6%; }
 .t-h { top: 34%; bottom: 34%; left: 6%; right: 6%; }
+.t-dpad b {
+  position: absolute;
+  font-size: calc(var(--pad) * 0.1);
+  line-height: 1;
+  color: rgba(255,255,255,0.75);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  font-variant-emoji: text;
+}
+.t-dpad b:nth-of-type(1) { left: 50%; top: 16%; }
+.t-dpad b:nth-of-type(2) { left: 50%; top: 84%; }
+.t-dpad b:nth-of-type(3) { left: 16%; top: 50%; }
+.t-dpad b:nth-of-type(4) { left: 84%; top: 50%; }
 .t-dpad.up .t-v { box-shadow: inset 0 calc(var(--pad) * 0.28) 0 var(--p1); }
 .t-dpad.dn .t-v { box-shadow: inset 0 calc(var(--pad) * -0.28) 0 var(--p1); }
 .t-dpad.lt .t-h { box-shadow: inset calc(var(--pad) * 0.28) 0 0 var(--p1); }
@@ -609,9 +683,9 @@ kbd {
 .t-a { right: 0; top: 0; }
 .t-menu { display: flex; gap: 14px; }
 .t-pill {
-  width: 70px; height: 28px;
-  border-radius: 14px;
-  font-size: 8px;
+  width: 84px; height: 34px;
+  border-radius: 17px;
+  font-size: 9px;
   background: rgba(200,200,255,0.18);
   border: 1px solid rgba(200,200,255,0.35);
 }
@@ -620,31 +694,39 @@ kbd {
 /* Portrait: game on top, controller underneath */
 @media (orientation: portrait) {
   .touch #screen-game { justify-content: flex-start; padding-top: env(safe-area-inset-top); }
-  .touch .game-header { display: flex; padding: 14px 104px 14px 10px; max-width: none; }
-  .touch.has-pad .game-header { padding-right: 154px; }
+  .touch .game-header { display: flex; padding: 14px 146px 14px 10px; max-width: none; }
+  .touch.has-pad .game-header { padding-right: 190px; }
   .touch .game-name { display: none; }
   .touch .game-actions { top: calc(5px + env(safe-area-inset-top)); right: 8px; }
-  .touch #nes-canvas { width: min(100vw, (100vh - 330px) * 256 / 240); width: min(100vw, (100dvh - 330px) * 256 / 240); }
+  /* 128px = header + SELECT/START row; the rest goes to the picture */
+  .touch #screen-game { --pad: clamp(130px, 43vw, 220px); }
+  .touch #nes-canvas {
+    width: min(100vw, (100vh - var(--pad) - 128px) * 256 / 240);
+    width: min(100vw, (100dvh - var(--pad) - 128px) * 256 / 240);
+  }
   .touch .touch-controls {
-    --pad: clamp(130px, 42vw, 210px);
+    --pad: inherit;
     --round: clamp(60px, 20vw, 96px);
-    left: 0; right: 0; bottom: 0;
-    height: 270px;
+    position: relative;       /* takes all the room under the game, controls centred in it */
+    flex: 1;
+    align-self: stretch;
     margin-bottom: env(safe-area-inset-bottom);
   }
-  .t-dpad { left: 14px; bottom: 66px; }
-  .t-ab { right: 14px; bottom: calc(66px + (var(--pad) - var(--round) * 1.45) / 2); }
-  .t-menu { left: 50%; transform: translateX(-50%); bottom: 18px; }
+  .t-dpad { left: 14px; top: calc(50% - 26px); transform: translateY(-50%); }
+  .t-ab { right: 14px; top: calc(50% - 26px); transform: translateY(-50%); }
+  .t-menu { left: 50%; transform: translateX(-50%); bottom: 14px; }
 }
 
 /* Landscape: game in the middle, thumbs on either side */
 @media (orientation: landscape) {
   .touch .game-header { display: none; }
-  .touch #nes-canvas { width: min(100vw, 100vh * 256 / 240); width: min(100vw, 100dvh * 256 / 240); }
+  /* 280px keeps room for thumbs beside the picture on squarer screens (tablets) */
+  .touch #nes-canvas { width: min(100vw - 280px, 100vh * 256 / 240); width: min(100vw - 280px, 100dvh * 256 / 240); }
   .touch .game-actions {
     top: calc(8px + env(safe-area-inset-top));
     right: calc(8px + env(safe-area-inset-right));
   }
+  .touch.has-pad .game-actions { width: 84px; flex-wrap: wrap; }   /* four buttons: 2 x 2, clear of the picture */
   .touch .touch-controls {
     --side: calc((100vw - 100vh * 256 / 240) / 2);
     --pad: clamp(128px, var(--side) - 24px, 190px);
@@ -652,7 +734,11 @@ kbd {
     inset: 0;
     margin: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
-  .t-dpad { left: 10px; bottom: 16%; }
-  .t-ab { right: 10px; bottom: 24%; }
-  .t-menu { left: 10px; right: 10px; top: 14px; justify-content: flex-start; flex-direction: column; width: 70px; gap: 12px; }
+  .t-dpad { left: 10px; bottom: 60px; }
+  .t-ab { right: 10px; bottom: calc(60px + (var(--pad) - var(--round) * 1.45) / 2); }
+  /* SELECT under the left thumb, START under the right */
+  .t-menu { left: 0; right: 0; bottom: 14px; height: 34px; pointer-events: none; }
+  .t-pill { position: absolute; pointer-events: auto; }
+  .t-pill[data-btn="2"] { left: calc(10px + var(--pad) / 2 - 42px); }
+  .t-pill[data-btn="3"] { right: calc(10px + var(--round) + 4px - 42px); }
 }

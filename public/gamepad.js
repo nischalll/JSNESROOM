@@ -8,6 +8,7 @@
 ================================================================ */
 (function (root) {
   const DEADZONE = 0.5;
+  const DIAGONAL = 0.38;         // left stick: eight equal 45° directions, so diagonals are easy to hit
   const HAT_AXIS = 9;
   const STORAGE_KEY = 'nesroom-gamepads';
 
@@ -28,8 +29,9 @@
     ];
   }
 
-  function readTokens(pad, state) {
+  function readTokens(pad, state, stick) {
     const out = new Set();
+    const tilt = stick && !state.hats.has(0) && !state.hats.has(1) ? Math.hypot(pad.axes[0], pad.axes[1]) : 0;
     pad.buttons.forEach((b, i) => { if (b.pressed || b.value > DEADZONE) out.add('b' + i); });
     pad.axes.forEach((v, i) => {
       if (state.hats.has(i)) {
@@ -41,6 +43,8 @@
         if (dir >= 1 && dir <= 3) out.add('h1');
         if (dir >= 3 && dir <= 5) out.add('h2');
         if (dir >= 5) out.add('h3');
+      } else if (i < 2 && tilt > DEADZONE) {
+        if (Math.abs(v) > tilt * DIAGONAL) out.add(`a${i}${v < 0 ? '-' : '+'}`);
       } else if (v < -DEADZONE) out.add(`a${i}-`);
       else if (v > DEADZONE) out.add(`a${i}+`);
     });
@@ -67,15 +71,16 @@
       catch (_) { this.custom = {}; }
     }
 
-    /** Returns { mask, pressed: [{ id, index, token }] }; `pressed` lists controls that just went down. */
-    poll(pads) {
+    /** Returns { mask, pressed: [{ id, index, token }] }; `pressed` lists controls that just went down.
+     *  remapping: read each stick axis on its own, so a slightly crooked push counts as one direction. */
+    poll(pads, remapping = false) {
       let mask = 0;
       const pressed = [], seen = new Set();
       for (const pad of pads) {
         if (!pad || !pad.connected) continue;
         seen.add(pad.index);
         const state = this._learnAxes(pad);
-        const now = readTokens(pad, state);
+        const now = readTokens(pad, state, !remapping);
         const before = this.last.get(pad.index) || now;
         for (const token of now) if (!before.has(token)) pressed.push({ id: pad.id, index: pad.index, token });
         this.last.set(pad.index, now);
