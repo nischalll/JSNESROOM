@@ -125,14 +125,50 @@
     /** False when we're guessing the layout, so the player may need to remap. */
     isKnown(pad) { return pad.mapping === 'standard' || !!this.custom[pad.id]; }
 
+    /** The 8 token lists in use for this controller right now. */
+    mappingFor(pad) {
+      if (this.custom[pad.id]) return this.custom[pad.id].map(t => t || []);
+      if (pad.mapping === 'standard') return STANDARD;
+      const map = guessMapping(pad), state = this.state.get(pad.index);
+      const y = pad.axes.length - 1, x = y - 1;
+      // Same rule as dpadAxesMask: keep that d-pad working once the player customises one button.
+      if (state && x >= 2 && ![x, y].some(i => state.hats.has(i) || state.analog.has(i))) {
+        [`a${y}-`, `a${y}+`, `a${x}-`, `a${x}+`].forEach((t, i) => map[4 + i].push(t));
+      }
+      return map;
+    }
+
+    /** Back to the built-in layout. */
+    resetMapping(id) {
+      delete this.custom[id];
+      this._save();
+    }
+
     /** map: array of 8 token lists (empty = not on this controller), remembered for this controller model. */
     setMapping(id, map) {
       this.custom[id] = map;
+      this._save();
+    }
+
+    _save() {
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(this.custom)); } catch (_) {}
       // Whatever is still held from remapping shouldn't act in the game.
       for (const [index, tokens] of this.last) this.blocked.set(index, new Set(tokens));
     }
   }
+
+  const STANDARD_NAMES = ['Bottom button', 'Right button', 'Left button', 'Top button', 'L1', 'R1', 'L2', 'R2',
+    'Select', 'Start', 'Left stick click', 'Right stick click', 'D-pad ↑', 'D-pad ↓', 'D-pad ←', 'D-pad →', 'Home'];
+
+  /** What to call a control on screen. Positions, because every brand prints different letters. */
+  GamepadInput.tokenName = (token, standard) => {
+    const n = parseInt(token.slice(1), 10);
+    if (token[0] === 'h') return 'D-pad ' + '↑→↓←'[n];
+    if (token[0] === 'b') return (standard && STANDARD_NAMES[n]) || 'Button ' + (n + 1);
+    const arrow = (n % 2 ? '↑↓' : '←→')[token.endsWith('+') ? 1 : 0];
+    if (n < 2) return 'Stick ' + arrow;
+    return standard && n < 4 ? 'Right stick ' + arrow : `Axis ${n + 1}${token.slice(-1)}`;
+  };
 
   root.GamepadInput = GamepadInput;
   if (typeof module === 'object' && module.exports) module.exports = GamepadInput;

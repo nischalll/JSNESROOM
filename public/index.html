@@ -151,7 +151,7 @@
       <div class="ctrl-col" style="align-items: center; text-align: center;">
         <div class="ctrl-title" style="color: #fff; display: flex; gap: 10px; align-items: center; justify-content: center;">
           CONTROLS 
-          <button class="btn btn-small btn-p1" style="padding: 4px 8px; font-size: 6px;" onclick="App.startRemap()">⚙ REMAP</button>
+          <button class="btn btn-small btn-p1" style="padding: 4px 8px; font-size: 6px;" onclick="App.openControls()">⚙ CHANGE</button>
         </div>
         <div class="ctrl-row"><kbd id="kbd-up">W</kbd> <kbd id="kbd-left">A</kbd> <kbd id="kbd-down">S</kbd> <kbd id="kbd-right">D</kbd> Move</div>
         <div class="ctrl-row"><kbd id="kbd-b">J</kbd> B &nbsp; <kbd id="kbd-a">K</kbd> A</div>
@@ -161,7 +161,7 @@
     </div>
 
     <div class="game-actions mt10">
-      <button class="btn btn-small btn-p1 pad-remap" onclick="App.startRemap()" aria-label="Remap gamepad">🎮</button>
+      <button class="btn btn-small btn-p1 pad-remap" onclick="App.openControls()" aria-label="Change controls">🎮</button>
       <button class="btn btn-small btn-ghost" onclick="App.resetGame()" id="btn-reset" aria-label="Reset game"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1M12.5 1v3.5H9" fill="none" stroke="currentColor" stroke-width="2"/></svg><span class="label"> RESET</span></button>
       <button class="btn btn-small btn-ghost" onclick="App.toggleFullscreen()" id="btn-fullscreen" aria-label="Full screen"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="2"/></svg><span class="label"> FULL SCREEN</span></button>
       <button class="btn btn-danger btn-small" onclick="App.quitGame()" aria-label="Quit"><span class="sym">✖</span><span class="label"> QUIT</span></button>
@@ -192,6 +192,29 @@
         <li>Open <strong>NES Room</strong> from your Home Screen and start your game there.</li>
       </ol>
       <button class="btn btn-p1" onclick="App.closeFullscreenHelp()">GOT IT</button>
+    </div>
+  </div>
+
+  <!-- Change controls. app.js fills in the list. -->
+  <div id="controls-dialog" class="fs-help hidden" role="dialog" aria-modal="true" aria-labelledby="controls-title">
+    <div class="panel controls-panel">
+      <h2 id="controls-title" class="screen-title">CONTROLS</h2>
+      <div class="ctl-tabs">
+        <button id="ctl-tab-keys" onclick="App.showControlsTab('keys')">Keyboard</button>
+        <button id="ctl-tab-pad" onclick="App.showControlsTab('pad')">Gamepad</button>
+      </div>
+      <p id="ctl-msg" class="ctl-msg" aria-live="polite"></p>
+      <div id="ctl-list" class="ctl-list"></div>
+      <div class="btn-group" id="ctl-idle">
+        <button class="btn btn-small btn-ghost" id="ctl-all" onclick="App.changeAllControls()">SET ALL</button>
+        <button class="btn btn-small btn-ghost" id="ctl-reset" onclick="App.resetControls()">RESET</button>
+        <button class="btn btn-small btn-p1" id="ctl-done" onclick="App.closeControls()">DONE</button>
+      </div>
+      <div class="btn-group" id="ctl-waiting">
+        <button class="btn btn-small btn-ghost" id="ctl-skip" onclick="App.skipControl()">SKIP</button>
+        <button class="btn btn-small btn-danger" onclick="App.cancelControl()">CANCEL</button>
+      </div>
+      <p id="ctl-online" class="ctl-note">The game keeps running while this is open.</p>
     </div>
   </div>
 

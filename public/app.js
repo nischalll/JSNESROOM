@@ -7,48 +7,203 @@ const App = (() => {
 
   const BTN = { A:0, B:1, SELECT:2, START:3, UP:4, DOWN:5, LEFT:6, RIGHT:7 };
 
-  let KEYS = {
-    'w': BTN.UP, 'W': BTN.UP,
-    's': BTN.DOWN, 'S': BTN.DOWN,
-    'a': BTN.LEFT, 'A': BTN.LEFT,
-    'd': BTN.RIGHT, 'D': BTN.RIGHT,
-    'j': BTN.B, 'J': BTN.B,
-    'k': BTN.A, 'K': BTN.A,
-    'Enter': BTN.START,
-    'Shift': BTN.SELECT
-  };
+  // One key per NES button, in button order: A, B, SELECT, START, UP, DOWN, LEFT, RIGHT
+  const DEFAULT_KEYS = ['k', 'j', 'Shift', 'Enter', 'w', 's', 'a', 'd'];
+  const KEYS_STORAGE = 'nesroom-keys';
+  let keys = loadKeys();
 
-  // ── Remap ─────────────────────────────────────────────────────
-  let isRemapping = false, remapStep = 0, newKeys = {};
-  const remapOrder = [
+  function loadKeys() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEYS_STORAGE));
+      if (Array.isArray(saved) && saved.length === 8 && saved.every(k => typeof k === 'string')) return saved;
+    } catch (_) {}
+    return [...DEFAULT_KEYS];
+  }
+
+  /** Caps Lock and Shift must not change which button a letter presses. */
+  const keyOf = e => e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const KEY_NAMES = { ' ': 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+  const keyName = k => KEY_NAMES[k] || (k.length === 1 ? k.toUpperCase() : k);
+
+  // ── Change controls ───────────────────────────────────────────
+  const CONTROL_ORDER = [
     { btn: BTN.UP,     name: 'UP',     id: 'kbd-up'     },
-    { btn: BTN.LEFT,   name: 'LEFT',   id: 'kbd-left'   },
     { btn: BTN.DOWN,   name: 'DOWN',   id: 'kbd-down'   },
+    { btn: BTN.LEFT,   name: 'LEFT',   id: 'kbd-left'   },
     { btn: BTN.RIGHT,  name: 'RIGHT',  id: 'kbd-right'  },
-    { btn: BTN.B,      name: 'B',      id: 'kbd-b'      },
     { btn: BTN.A,      name: 'A',      id: 'kbd-a'      },
+    { btn: BTN.B,      name: 'B',      id: 'kbd-b'      },
     { btn: BTN.START,  name: 'START',  id: 'kbd-start'  },
     { btn: BTN.SELECT, name: 'SELECT', id: 'kbd-select' },
   ];
-  function startRemap() {
-    isRemapping = true; remapStep = 0; newKeys = {};
-    remapPad = null; newPadMap = [];
+  const ctl = {
+    open: false,
+    tab: 'keys',         // 'keys' | 'pad'
+    waiting: null,       // index in CONTROL_ORDER that takes the next press
+    all: null,           // SET ALL in progress: the controls already given out
+    padIndex: null,      // the gamepad used last
+    ignorePadUntil: 0,   // one push of a stick must not fill two buttons
+  };
+  const byId = id => document.getElementById(id);
+
+  function openControls() {
+    if (!nes) return;
+    ctl.open = true;
     releaseKeys();
-    toast('Press key or gamepad button for ' + remapOrder[0].name, 'success');
+    byId('controls-dialog').classList.remove('hidden');
+    byId('ctl-online').classList.toggle('hidden', role === 'solo');   // a solo game pauses instead
+    showControlsTab(document.body.classList.contains('touch') && currentPad() ? 'pad' : 'keys');
+    byId('ctl-done').focus({ preventScroll: true });
+    byId('controls-dialog').scrollTop = 0;
   }
+
+  function closeControls() {
+    if (!ctl.open) return;
+    ctl.open = false;
+    ctl.waiting = ctl.all = null;
+    byId('controls-dialog').classList.add('hidden');
+    document.activeElement.blur();
+    if (role === 'solo' && lockstep) lockstep.clock.last = null;   // don't fast-forward through the pause
+  }
+
+  function showControlsTab(tab) {
+    ctl.tab = tab;
+    ctl.waiting = ctl.all = null;
+    drawControls();
+  }
+
+  function currentPad() {
+    const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(p => p && p.connected) : [];
+    return pads.find(p => p.index === ctl.padIndex) || pads[0] || null;
+  }
+
+  /** What each NES button is set to, as lists of keys or gamepad controls. */
+  function currentControls() {
+    if (ctl.tab === 'keys') return keys.map(k => k ? [k] : []);
+    const pad = currentPad();
+    return pad ? gamepads.mappingFor(pad).map(t => [...t]) : null;
+  }
+  function controlName(c) {
+    if (ctl.tab === 'keys') return keyName(c);
+    return GamepadInput.tokenName(c, currentPad().mapping === 'standard');
+  }
+
+  function drawControls(msg, warn = false) {
+    const map = currentControls();
+    const waiting = ctl.waiting !== null;
+    byId('ctl-tab-keys').classList.toggle('on', ctl.tab === 'keys');
+    byId('ctl-tab-pad').classList.toggle('on', ctl.tab === 'pad');
+    byId('ctl-idle').classList.toggle('hidden', waiting);
+    byId('ctl-waiting').classList.toggle('hidden', !waiting);
+    byId('ctl-skip').classList.toggle('hidden', !ctl.all);
+    byId('ctl-all').classList.toggle('hidden', !map);
+    byId('ctl-reset').classList.toggle('hidden', !map);
+    const press = ctl.tab === 'keys' ? 'Press a new key' : 'Press a new gamepad button';
+    const nameOf = btn => map[btn].slice(0, 2).map(controlName).join(' or ');
+    if (!msg) {
+      msg = !map ? 'No gamepad found. Connect one and press any button on it.'
+        : waiting ? `${press} for ${CONTROL_ORDER[ctl.waiting].name}` + (ctl.all ? ` (${ctl.waiting + 1} of 8)` : '') +
+          (map[CONTROL_ORDER[ctl.waiting].btn].length ? `. It replaces ${nameOf(CONTROL_ORDER[ctl.waiting].btn)}.` : '.')
+        : 'Pick a button to change it.';
+    }
+    byId('ctl-msg').textContent = msg;
+    byId('ctl-msg').classList.toggle('warn', warn);
+    byId('ctl-list').replaceChildren(...(map ? CONTROL_ORDER : []).map((c, i) => {
+      const row = document.createElement('button');
+      const name = document.createElement('small'), value = document.createElement('span');
+      row.className = 'ctl-row' + (i === ctl.waiting ? ' waiting' : '');
+      name.textContent = c.name;
+      value.textContent = (nameOf(c.btn) || 'Not set') + (i === ctl.waiting ? ' → ?' : '');
+      row.append(name, value);
+      row.onclick = () => { ctl.all = null; ctl.waiting = i; ctl.ignorePadUntil = 0; drawControls(); };
+      return row;
+    }));
+    keys.forEach((k, btn) => { byId(CONTROL_ORDER.find(c => c.btn === btn).id).textContent = k ? keyName(k) : '-'; });
+  }
+
+  function changeAllControls() { ctl.all = []; ctl.waiting = 0; drawControls(); }
+  function cancelControl() { ctl.waiting = ctl.all = null; drawControls(); }
+  function skipControl() { nextControl(); }
+
+  function nextControl(msg) {
+    if (ctl.all && ctl.waiting < CONTROL_ORDER.length - 1) { ctl.waiting++; drawControls(); return; }
+    if (ctl.all) msg = 'All set!';
+    ctl.waiting = ctl.all = null;
+    drawControls(msg);
+  }
+
+  function saveControls(map) {
+    if (ctl.tab === 'pad') { gamepads.setMapping(currentPad().id, map); return; }
+    keys = map.map(c => c[0] || '');
+    try { localStorage.setItem(KEYS_STORAGE, JSON.stringify(keys)); } catch (_) {}
+  }
+
+  function resetControls() {
+    if (ctl.tab === 'pad') gamepads.resetMapping(currentPad().id);
+    else saveControls(DEFAULT_KEYS.map(k => [k]));
+    drawControls('Back to the original controls.');
+  }
+
+  /** The player pressed `control` for the button that is waiting. */
+  function assignControl(control) {
+    if (ctl.all && ctl.all.includes(control)) {
+      drawControls(`${controlName(control)} is already used. Press another one for ${CONTROL_ORDER[ctl.waiting].name}.`, true);
+      return;
+    }
+    const { btn, name } = CONTROL_ORDER[ctl.waiting];
+    const map = currentControls(), old = map[btn];
+    let msg = `${name} is now ${controlName(control)}.`;
+    const other = map.findIndex((c, b) => b !== btn && c.includes(control));
+    if (other >= 0) {
+      // One control can't do two things. Its previous button gets ours, so nothing ends up unset.
+      map[other] = map[other].filter(c => c !== control);
+      if (!map[other].length) map[other] = old.filter(c => c !== control);
+      const now = map[other].map(controlName).join(' or ') || 'not set';
+      msg += ` ${CONTROL_ORDER.find(c => c.btn === other).name} is now ${now}.`;
+    }
+    map[btn] = [control];
+    if (ctl.all) ctl.all.push(control);
+    saveControls(map);
+    nextControl(msg);
+  }
+
+  // Runs before every other key handler while the window is open.
+  let swallowKeyup = null;
+  window.addEventListener('keydown', e => {
+    if (!ctl.open) return;
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!e.repeat) { if (ctl.waiting !== null) cancelControl(); else closeControls(); }
+      return;
+    }
+    if (ctl.waiting === null || ctl.tab !== 'keys') return;
+    e.preventDefault();
+    if (e.repeat) return;
+    swallowKeyup = e.code;   // or releasing Space would click the focused button
+    // The browser or the app already uses these: Ctrl+W would close the game.
+    if (/^(Control|Alt|AltGraph|Meta|OS|CapsLock|Dead|Unidentified|Process|F\d+|[`~])$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey) {
+      drawControls(`That key can't be used. Press another one for ${CONTROL_ORDER[ctl.waiting].name}.`, true);
+      return;
+    }
+    assignControl(keyOf(e));
+  }, true);
+  window.addEventListener('keyup', e => {
+    if (swallowKeyup === null || e.code !== swallowKeyup) return;
+    swallowKeyup = null;
+    e.preventDefault();
+  }, true);
 
   // ── Gamepad ───────────────────────────────────────────────────
   const gamepads = new GamepadInput();
   let padBtns = 0;            // bitmask of gamepad buttons held right now
-  let remapPad = null;        // controller being remapped (null = keyboard, or not chosen yet)
-  let newPadMap = [];
 
   function pollGamepads() {
     if (!navigator.getGamepads) return;
-    const { mask, pressed } = gamepads.poll(navigator.getGamepads(), isRemapping);
-    if (isRemapping) {
+    const { mask, pressed } = gamepads.poll(navigator.getGamepads(), ctl.open);
+    if (ctl.open) {
       padBtns = 0;
-      if (document.hasFocus()) pressed.forEach(remapPadPress);
+      if (document.hasFocus() && pressed.length) controlsPadPress(strongest(pressed));
       return;
     }
     // Two windows on one computer both see the pad; only the focused one may use it.
@@ -56,31 +211,36 @@ const App = (() => {
     updateInput();
   }
 
-  function remapPadPress({ id, index, token }) {
-    // The first press decides whether this remap is for the keyboard or for one controller.
-    if (!isRemapping || (remapStep > 0 && (!remapPad || remapPad.index !== index))) return;
-    if (newPadMap.some(tokens => tokens.includes(token))) { toast('Already used — press another button', 'error'); return; }
-    remapPad = { id, index };
-    assignPadStep([token]);
+  /** A crooked stick push reports two directions at once: take the one pushed furthest. */
+  function strongest(pressed) {
+    const pads = navigator.getGamepads();
+    const force = ({ index, token }) => token[0] === 'a' ? Math.abs(pads[index].axes[parseInt(token.slice(1), 10)]) : 1;
+    return pressed.reduce((best, p) => force(p) > force(best) ? p : best);
   }
 
-  /** tokens = [] leaves the button unassigned, for controllers that don't have enough of them. */
-  function assignPadStep(tokens) {
-    newPadMap[remapOrder[remapStep].btn] = tokens;
-    remapStep++;
-    if (remapStep < remapOrder.length) { toast('Press gamepad button for ' + remapOrder[remapStep].name + ' (Esc = skip)', 'success'); return; }
-    isRemapping = false;
-    gamepads.setMapping(remapPad.id, newPadMap);
-    toast('Gamepad controls saved!', 'success');
+  function controlsPadPress({ index, token }) {
+    if (ctl.tab !== 'pad') {
+      if (ctl.waiting === null) { ctl.padIndex = index; showControlsTab('pad'); }   // they picked up the gamepad
+      return;
+    }
+    if (ctl.waiting === null) {
+      if (ctl.padIndex !== index) { ctl.padIndex = index; drawControls(); }
+      return;
+    }
+    const now = performance.now();
+    if (now < ctl.ignorePadUntil || currentPad().index !== index) return;
+    ctl.ignorePadUntil = now + 250;
+    assignControl(token);
   }
 
   window.addEventListener('gamepadconnected', (e) => {
     document.body.classList.add('has-pad');
     logNet('log', 'Gamepad connected', { id: e.gamepad.id, mapping: e.gamepad.mapping || '(none)', buttons: e.gamepad.buttons.length, axes: e.gamepad.axes.length });
-    toast(gamepads.isKnown(e.gamepad) ? '🎮 Gamepad connected' : '🎮 Gamepad connected. Wrong buttons? Use REMAP in game', 'success');
+    toast(gamepads.isKnown(e.gamepad) ? '🎮 Gamepad connected' : '🎮 Gamepad connected. Wrong buttons? You can change them in game', 'success');
+    if (ctl.open && ctl.tab === 'pad' && ctl.waiting === null) drawControls();
   });
   window.addEventListener('gamepaddisconnected', (e) => {
-    if (isRemapping && remapPad && remapPad.index === e.gamepad.index) isRemapping = false;
+    if (ctl.open && ctl.tab === 'pad') showControlsTab('pad');
     toast('🎮 Gamepad disconnected', 'error');
   });
 
@@ -88,7 +248,7 @@ const App = (() => {
   let touchBtns = 0;          // bitmask of on-screen buttons held right now
   const touchControls = new TouchControls(document.getElementById('touch-controls'), (mask, pressed) => {
     touchBtns = mask;
-    if (isRemapping) return;
+    if (ctl.open) return;
     updateInput();
     if (pressed && navigator.vibrate) navigator.vibrate(8);
   });
@@ -170,7 +330,6 @@ const App = (() => {
   // ── State ─────────────────────────────────────────────────────
   let role     = null;   // 'solo' | 'host' | 'p2'
   let myPlayer = 1;
-  let myKeys   = {};
   let roomCode = null;
   let socket   = null;   // Socket.IO — signaling only
   let pc       = null;   // RTCPeerConnection
@@ -634,7 +793,7 @@ const App = (() => {
 
   // ── 1 PLAYER ──────────────────────────────────────────────────
   function showSolo() {
-    role = 'solo'; myPlayer = 1; myKeys = KEYS;
+    role = 'solo'; myPlayer = 1;
     showScreen('solo');
   }
 
@@ -653,7 +812,7 @@ const App = (() => {
 
   // ── HOST ──────────────────────────────────────────────────────
   function startHost() {
-    role = 'host'; myPlayer = 1; myKeys = KEYS;
+    role = 'host'; myPlayer = 1;
     roomCode = makeRoomCode();
     showScreen('host');
     document.getElementById('room-code').textContent = roomCode;
@@ -858,7 +1017,7 @@ const App = (() => {
     const raw = document.getElementById('join-input').value.trim().toUpperCase();
     if (!raw) { toast('Enter the room code!', 'error'); return; }
 
-    role = 'p2'; myPlayer = 2; myKeys = KEYS; roomCode = raw;
+    role = 'p2'; myPlayer = 2; roomCode = raw;
 
     const statusEl = document.getElementById('join-status');
     setStatus(statusEl, 'Connecting to room server...');
@@ -1248,6 +1407,7 @@ const App = (() => {
     if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; clearInterval(padTimer); }
     if (resyncTimer) { clearTimeout(resyncTimer); resyncTimer = null; }
     lockstep = null;
+    closeControls();
     updateHiddenTicker();
     releaseKeys();
     showWaiting(false);
@@ -1256,7 +1416,7 @@ const App = (() => {
   let lastStatsAt = 0;
   function gameTick() {
     pollGamepads();
-    if (!nes || !lockstep) return;
+    if (!nes || !lockstep || (ctl.open && role === 'solo')) return;
     const now = performance.now();
     try {
       lockstep.tick(now);
@@ -1277,7 +1437,7 @@ const App = (() => {
     document.getElementById('net-wait').classList.toggle('hidden', !on);
   }
 
-  function releaseKeys() { heldBtns = 0; padBtns = 0; touchControls.release(); updateInput(); }
+  function releaseKeys() { heldBtns = 0; keysDown.clear(); padBtns = 0; touchControls.release(); updateInput(); }
 
   function setupKeys() {
     if (keysSetup) return;  // only register once
@@ -1287,41 +1447,28 @@ const App = (() => {
     window.addEventListener('blur', releaseKeys);
 
     document.addEventListener('keydown', e => {
-      if (isRemapping) {
-        e.preventDefault();
-        if (remapPad) { if (e.key === 'Escape' && !e.repeat) assignPadStep([]); return; }
-        const step = remapOrder[remapStep];
-        if (e.key.length === 1) {
-          newKeys[e.key.toLowerCase()] = step.btn;
-          newKeys[e.key.toUpperCase()] = step.btn;
-        } else { newKeys[e.key] = step.btn; }
-        let dk = e.key === ' ' ? 'Space' : e.key === 'ArrowUp' ? '↑' :
-                 e.key === 'ArrowDown' ? '↓' : e.key === 'ArrowLeft' ? '←' :
-                 e.key === 'ArrowRight' ? '→' : e.key.toUpperCase();
-        document.getElementById(step.id).textContent = dk;
-        remapStep++;
-        if (remapStep < remapOrder.length) toast('Press key for ' + remapOrder[remapStep].name, 'success');
-        else { isRemapping = false; KEYS = newKeys; myKeys = KEYS; toast('Controls updated!', 'success'); }
-        return;
-      }
-      if (!nes || !document.getElementById('screen-game').classList.contains('active')) return;
-      const btn = myKeys[e.key];
-      if (btn === undefined) return;
+      if (ctl.open || !nes || !document.getElementById('screen-game').classList.contains('active')) return;
+      const btn = keys.indexOf(keyOf(e));
+      if (btn < 0) return;
       e.preventDefault();
       if (e.repeat) return;
-      heldBtns |= 1 << btn;     // only recorded here; the game loop takes it from the queue
-      updateInput();
+      keysDown.set(e.code || keyOf(e), btn);
+      updateHeldKeys();         // only recorded here; the game loop takes it from the queue
     });
 
     document.addEventListener('keyup', e => {
-      if (isRemapping) return;
-      if (!nes || !document.getElementById('screen-game').classList.contains('active')) return;
-      const btn = myKeys[e.key];
-      if (btn === undefined) return;
+      if (!keysDown.delete(e.code || keyOf(e))) return;
       e.preventDefault();
-      heldBtns &= ~(1 << btn);
-      updateInput();
+      updateHeldKeys();
     });
+  }
+
+  // By physical key: with Shift held, "1" goes down as "1" but may come up as "!".
+  const keysDown = new Map();
+  function updateHeldKeys() {
+    heldBtns = 0;
+    for (const btn of keysDown.values()) heldBtns |= 1 << btn;
+    updateInput();
   }
 
   // ── Progress helpers ──────────────────────────────────────────
@@ -1371,8 +1518,9 @@ const App = (() => {
     signalingUrl: getSignalUrl() || '(not set for this host — set NES_SIGNAL_URL or meta nes-signal-url)',
   });
 
+  drawControls();   // shows saved keys in the guide under the game
   openInvite();
 
-  return { inviteFriend, showSolo, showMulti, startHost, showJoin, joinGame, copyRoomCode, pickRom, onRomSelected, resetGame, showWelcome, startRemap, toggleFullscreen, closeFullscreenHelp, quitGame, disconnect: showWelcome };
+  return { inviteFriend, showSolo, showMulti, startHost, showJoin, joinGame, copyRoomCode, pickRom, onRomSelected, resetGame, showWelcome, openControls, closeControls, showControlsTab, changeAllControls, skipControl, cancelControl, resetControls, toggleFullscreen, closeFullscreenHelp, quitGame, disconnect: showWelcome };
 
 })();

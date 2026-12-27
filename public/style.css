@@ -196,33 +196,6 @@ html, body {
   box-shadow: 0 10px 40px rgba(0,0,0,0.5);
 }
 
-/* Controls Remapping */
-.controls-setup {
-  margin-top: 15px;
-  background: rgba(255, 255, 255, 0.05);
-  padding: 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.btn-remap {
-  padding: 8px;
-  background: var(--dark-2);
-  border: 1px solid rgba(255,255,255,0.2);
-  color: #aaa;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-family: 'Inter', sans-serif;
-  font-weight: 600;
-  display: flex;
-  justify-content: space-between;
-}
-.btn-remap:hover { background: #333; color: #fff; }
-.btn-remap span { color: var(--accent); }
-
 /* Debug Logs */
 #debug-logs {
   position: fixed;
@@ -603,6 +576,48 @@ kbd {
 }
 .fs-help ol { padding-left: 22px; display: grid; gap: 12px; font-size: 16px; line-height: 1.45; }
 .fs-help strong { color: var(--p1); }
+
+/* ===== CHANGE CONTROLS ===== */
+.controls-panel { gap: 16px; padding: 24px; }
+.ctl-tabs { display: flex; width: 100%; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.ctl-tabs button {
+  flex: 1; min-height: 44px;
+  background: none; border: 0; cursor: pointer;
+  color: var(--muted); font: 600 15px var(--sans);
+}
+.ctl-tabs button.on { background: var(--border); color: #fff; }
+.ctl-msg { min-height: 2.8em; display: flex; align-items: center; font-size: 15px; line-height: 1.4; text-align: center; }
+.ctl-msg.warn { color: #ff7a93; }
+.ctl-note { font-size: 13px; color: var(--muted); text-align: center; }
+/* Directions in the left column, buttons in the right one */
+.ctl-list { display: grid; grid-template: repeat(4, auto) / 1fr 1fr; grid-auto-flow: column; gap: 8px; width: 100%; }
+.ctl-row {
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 52px; padding: 8px 12px;
+  background: rgba(255,255,255,0.05);
+  border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); text-align: left; cursor: pointer;
+}
+.ctl-row:hover { border-color: var(--p1); }
+.ctl-row small { font: 600 12px var(--sans); color: var(--muted); }
+.ctl-row span { font: 600 15px var(--sans); }
+.ctl-row.waiting { border-color: var(--p1); background: rgba(0,229,255,0.15); }
+.ctl-row.waiting span { color: var(--p1); }
+@media (max-width: 560px), (max-height: 480px) {
+  .controls-panel { gap: 10px; padding: 14px; max-width: 640px; }
+  .controls-panel .btn-group { flex-wrap: nowrap; gap: 8px; max-width: none; }
+  .controls-panel .btn-group .btn { min-height: 44px; padding: 0 10px; font-size: 10px; }
+  .ctl-list { gap: 6px; }
+  .ctl-row { min-height: 44px; padding: 5px 10px; gap: 2px; }
+  .ctl-row span { font-size: 14px; }
+}
+@media (max-height: 480px) {
+  .controls-panel .screen-title { display: none; }
+  .ctl-tabs button { min-height: 36px; }
+  .ctl-msg { min-height: 1.4em; }
+  .ctl-list { grid-template: repeat(2, auto) / repeat(4, 1fr); }
+}
+.controls-panel :focus-visible { outline: 2px solid var(--p1); outline-offset: 2px; }
 
 /* ===== ON-SCREEN CONTROLLER ===== */
 .touch-controls { display: none; }
